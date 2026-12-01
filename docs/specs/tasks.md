@@ -319,7 +319,7 @@
 ### M3 physics（担当: 本田　）
 
 - [ ] T-030 （テスト）Pose・PhysicsConfig のデータ型
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-030-test-physics-types
   - 対応: REQ-007, REQ-008 / DES-009（3.3 Pose, PhysicsConfig）
@@ -329,7 +329,7 @@
   - ファイル: `tests/test_physics.py`
 
 - [ ] T-031 （実装）Pose・PhysicsConfig のデータ型
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-031-physics-types
   - 対応: REQ-007, REQ-008 / DES-009
@@ -339,7 +339,7 @@
   - ファイル: `src/physics/world.py`
 
 - [ ] T-032 （テスト）重力・土台・床・オブジェクトの追加
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-032-test-world-basic
   - 対応: REQ-007（AC-007-1）、REQ-008（AC-008-5, AC-008-11）、REQ-006（AC-006-3）/ DES-009, D-07, D-11
@@ -349,7 +349,7 @@
   - ファイル: `tests/test_physics.py`
 
 - [ ] T-033 （実装）重力・土台・床・オブジェクトの追加
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-033-world-basic
   - 対応: REQ-007, REQ-008 / DES-009
@@ -359,7 +359,7 @@
   - ファイル: `src/physics/world.py`
 
 - [ ] T-034 （テスト）凹形状の衝突・押されたオブジェクトの移動・質量と材質
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-034-test-collision
   - 対応: REQ-005（AC-005-9）、REQ-007（AC-007-2, AC-007-3, AC-007-4, AC-007-5）/ DES-009
@@ -369,7 +369,7 @@
   - ファイル: `tests/test_physics.py`
 
 - [ ] T-035 （実装）凸多角形への分解と質量・材質の設定
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-035-collision
   - 対応: REQ-005（AC-005-9）、REQ-007（AC-007-2〜AC-007-5）/ DES-009
@@ -379,7 +379,7 @@
   - ファイル: `src/physics/world.py`
 
 - [ ] T-036 （テスト）床との接触の判定
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-036-test-floor-contact
   - 対応: REQ-008（AC-008-1, AC-008-6）/ DES-009（has_floor_contact）
@@ -389,7 +389,7 @@
   - ファイル: `tests/test_physics.py`
 
 - [ ] T-037 （実装）床との接触の判定
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-037-floor-contact
   - 対応: REQ-008 / DES-009
@@ -399,7 +399,7 @@
   - ファイル: `src/physics/world.py`
 
 - [ ] T-038 （テスト）静止の判定と休止
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-038-test-settle
   - 対応: REQ-008（AC-008-2, AC-008-7）、REQ-007（AC-007-7）/ DES-009（is_settled）
@@ -409,7 +409,7 @@
   - ファイル: `tests/test_physics.py`
 
 - [ ] T-039 （実装）静止の判定と休止
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-039-settle
   - 対応: REQ-008, REQ-007 / DES-009
@@ -419,7 +419,7 @@
   - ファイル: `src/physics/world.py`
 
 - [ ] T-040 （テスト）物理演算の停止・再開と、位置・高さ・全消去
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-040-test-freeze
   - 対応: REQ-007（AC-007-6）、REQ-006（AC-006-9 の前提）、REQ-009（AC-009-1）/ DES-009（freeze, resume, poses, tower_top_y, clear）
@@ -429,7 +429,7 @@
   - ファイル: `tests/test_physics.py`
 
 - [ ] T-041 （実装）物理演算の停止・再開と、位置・高さ・全消去
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-041-freeze
   - 対応: REQ-007, REQ-006, REQ-009 / DES-009
@@ -439,7 +439,7 @@
   - ファイル: `src/physics/world.py`
 
 - [ ] T-042 （テスト）テスト用の配置ファイルの読み込み load_layout
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-042-test-layout
   - 対応: NFR-003 / DES-010
@@ -449,7 +449,7 @@
   - ファイル: `tests/test_physics.py`
 
 - [ ] T-043 （実装）テスト用の配置ファイルの読み込み load_layout
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-043-layout
   - 対応: NFR-003 / DES-010
@@ -459,7 +459,7 @@
   - ファイル: `src/physics/layout.py`
 
 - [ ] T-044 テスト用の配置ファイル5種類の作成
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-044-layout-files
   - 対応: NFR-003（NFR-003-1 の (1)〜(5)）/ DES-010
@@ -469,7 +469,7 @@
   - ファイル: `tests/data/layouts/*.json`、`tests/test_physics.py`
 
 - [ ] T-045 （テスト）判定確定までの時間（シミュレーション時間）
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-045-test-nfr003
   - 対応: NFR-003（NFR-003-1）、NFR-002（NFR-002-1 の条件）、REQ-007（AC-007-7）/ DES-009, DES-010
@@ -479,7 +479,7 @@
   - ファイル: `tests/test_physics.py`
 
 - [ ] T-046 （実装）判定確定までの時間を満たすための調整
-  - 担当者:
+  - 担当者: 本田
   - 担当モジュール: M3 physics
   - ブランチ: T-046-nfr003-tune
   - 対応: NFR-003、REQ-007（AC-007-7）/ DES-009
