@@ -316,7 +316,7 @@
   - 確認方法: 自動テスト
   - ファイル: `src/shape/piece_shape.py`
 
-### M3 physics（担当: 　）
+### M3 physics（担当: 本田　）
 
 - [ ] T-030 （テスト）Pose・PhysicsConfig のデータ型
   - 担当者:
