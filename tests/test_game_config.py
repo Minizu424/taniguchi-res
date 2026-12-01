@@ -1,0 +1,97 @@
+"""M4 game の定数 config（design.md 3.4）のテスト。T-047。"""
+
+import importlib
+import numbers
+import unittest
+from pathlib import PurePath
+
+
+def load_config():
+    """src.game.config を読み込む。未実装のときは各テストが個別に失敗する。"""
+    return importlib.import_module("src.game.config")
+
+
+class TestScreenConstants(unittest.TestCase):
+    def test_nfr_004_screen_size_is_1280x720(self):
+        """NFR-004-1: ゲーム画面の大きさは 1280×720。"""
+        config = load_config()
+        self.assertEqual(config.SCREEN_W, 1280)
+        self.assertEqual(config.SCREEN_H, 720)
+
+
+class TestAimAndScrollConstants(unittest.TestCase):
+    def test_req_006_drop_centroid_screen_y_is_80(self):
+        """REQ-006 AC-006-7: 落下前のオブジェクトの重心の画面 y は 80。"""
+        config = load_config()
+        self.assertEqual(config.DROP_CENTROID_SCREEN_Y, 80)
+
+    def test_req_006_min_gap_is_150(self):
+        """REQ-006 AC-006-9: タワーの最上部との最小の間隔は 150。"""
+        config = load_config()
+        self.assertEqual(config.MIN_GAP, 150)
+
+    def test_req_006_scroll_seconds_is_0_5(self):
+        """REQ-006 AC-006-24: スクロールにかける時間は 0.5 秒。"""
+        config = load_config()
+        self.assertAlmostEqual(config.SCROLL_SECONDS, 0.5)
+
+    def test_req_006_time_limit_seconds_is_30(self):
+        """REQ-006 AC-006-13: 落下前の操作の制限時間は 30 秒。"""
+        config = load_config()
+        self.assertEqual(config.TIME_LIMIT_SECONDS, 30)
+
+    def test_req_006_warning_seconds_is_5(self):
+        """REQ-006 AC-006-27: 残り時間の警告表示は 5 秒。"""
+        config = load_config()
+        self.assertEqual(config.WARNING_SECONDS, 5)
+
+    def test_req_006_wheel_unit_is_120(self):
+        """REQ-006 AC-006-11: ホイールの1ノッチの単位は 120。"""
+        config = load_config()
+        self.assertEqual(config.WHEEL_UNIT, 120)
+
+    def test_req_006_tentative_operation_values_are_positive(self):
+        """REQ-006 AC-006-5, AC-006-11, AC-006-12: 仮の値（TBD-30, TBD-32）は正の数。"""
+        config = load_config()
+        for name in ("KEY_MOVE_PX", "ROTATE_SPEED_DEG", "WHEEL_DEG_PER_NOTCH"):
+            with self.subTest(name=name):
+                value = getattr(config, name)
+                self.assertIsInstance(value, numbers.Real)
+                self.assertNotIsInstance(value, bool)
+                self.assertGreater(value, 0)
+
+
+class TestExtractionConstants(unittest.TestCase):
+    def test_req_003_yolo_score_min_is_0_5(self):
+        """REQ-003 AC-003-5: YOLO の信頼度の下限は 0.5。"""
+        config = load_config()
+        self.assertAlmostEqual(config.YOLO_SCORE_MIN, 0.5)
+
+    def test_req_003_classic_min_area_ratio_is_0_01(self):
+        """REQ-003 AC-003-6: 従来手法の候補の面積の下限は画像の 1%。"""
+        config = load_config()
+        self.assertAlmostEqual(config.CLASSIC_MIN_AREA_RATIO, 0.01)
+
+    def test_req_003_model_path_points_to_yolov8n_seg_onnx(self):
+        """REQ-003 備考: モデルのパスは models/yolov8n-seg.onnx。"""
+        config = load_config()
+        self.assertEqual(
+            PurePath(config.MODEL_PATH).parts[-2:],
+            ("models", "yolov8n-seg.onnx"),
+        )
+
+    def test_req_003_capture_long_side_is_1280(self):
+        """REQ-003（design.md 9章 D-05）: 撮影画像の正規化後の長辺は 1280。"""
+        config = load_config()
+        self.assertEqual(config.CAPTURE_LONG_SIDE, 1280)
+
+
+class TestShapeConstants(unittest.TestCase):
+    def test_req_005_max_vertices_is_300(self):
+        """REQ-005 AC-005-11: ゲーム内形状の頂点数の上限は 300。"""
+        config = load_config()
+        self.assertEqual(config.MAX_VERTICES, 300)
+
+
+if __name__ == "__main__":
+    unittest.main()
