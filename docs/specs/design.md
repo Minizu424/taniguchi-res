@@ -43,7 +43,7 @@
 |------------------------|------|--------|------------------|
 | M1 vision（`src/vision/camera.py`, `src/vision/extraction.py`） | PC 内蔵カメラの起動・映像取得・再試行。撮影画像からの物体領域の抽出（YOLO を優先し、検出がなければ従来手法）。切り抜き画像の作成 | | OpenCV（cv2, cv2.dnn）、NumPy、`models/yolov8n-seg.onnx` |
 | M2 shape（`src/shape/piece_shape.py`） | 輪郭からゲーム内形状（頂点列）を作る。頂点数の上限（300）への間引き、基準倍率による拡大・縮小、面積・長さの制限。選択画面用のサムネイル作成 | | NumPy、OpenCV（cv2.resize などの画像操作のみ） |
-| M3 physics（`src/physics/world.py`） | 重力・衝突の2D物理演算。凹形状の衝突（凸多角形への分解）、物理演算の停止・再開、床との接触（崩壊）の判定、静止の判定、タワーの最上部の高さ | | pymunk（要確認、D-01）、NumPy、M2 の `PieceShape`（データ型のみ） |
+| M3 physics（`src/physics/world.py`） | 重力・衝突の2D物理演算。凹形状の衝突（凸多角形への分解）、物理演算の停止・再開、床との接触（崩壊）の判定、静止の判定、タワーの最上部の高さ | 本田 | pymunk（要確認、D-01）、NumPy、M2 の `PieceShape`（データ型のみ） |
 | M4 game（`src/game/controller.py`, `src/game/turn.py`, `src/game/aim.py`, `src/game/scroll.py`, `src/game/config.py`） | 画面の状態遷移、先攻の決定・ターン交代・勝利数、落下前の位置・角度の操作と制限時間、表示範囲のスクロール。定数（暫定値・試遊で決める値）の一元管理 | | M1・M2・M3 の公開インタフェース、Python 標準ライブラリ（random, math, dataclasses, enum）。**PyQt5 には依存しない** |
 | M5 ui（`src/ui/main_window.py`, `src/ui/renderer.py`, `src/ui/coords.py`, `src/main.py`） | ウィンドウ・各画面の表示、入力イベントの受け取りとゲーム画面座標への換算、表示倍率の計算と黒い帯、毎フレームの `tick` 呼び出し | | PyQt5、NumPy、M4 の公開インタフェース（`GameController` と `GameView`） |
 
