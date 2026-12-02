@@ -1,6 +1,6 @@
 # 設計書: 〈アプリ名〉
 
-- バージョン: v0.1
+- バージョン: v0.2
 - 対応する要求仕様書: docs/specs/requirements.md v1.0
 
 > 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk の使用を想定しているが、AGENTS.md の「使ってよいライブラリ」に含まれないため、**採用には人間の確認が必要**である（9章 D-01）。
@@ -308,6 +308,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
   - `start(from_y: float, to_y: float) -> None`
   - `update(dt: float) -> float` … 現在の `view_top_y` を返す（開始位置から終了位置まで直線的に補間）
   - `is_scrolling() -> bool`
+ - piece_bottom_offset: 落下前のオブジェクトの重心から下端（回転を含めた最も下の点）までの距離（px、下向きが正）。余白 = (tower_top_y − view_top_y) − (drop_screen_y + piece_bottom_offset)
 - 事前条件 / 事後条件: 上方向（`view_top_y` が減る向き）にのみ動かす。`seconds` 経過後は `to_y` に一致する（AC-006-9, AC-006-24）。拡大率は扱わない。
 - 例外: なし。
 - 担当者:
@@ -436,3 +437,4 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 | バージョン | 日付 | 変更内容 |
 |------------|------|----------|
 | v0.1 | 2026-11-30 | 初版。5モジュール（vision / shape / physics / game / ui）への分割、公開インタフェース DES-001〜017、状態遷移、エラー処理、テスト方針、要求との対応表、設計判断 D-01〜11 を作成 |
+| v0.2 | 2026-12-02 | DES-013 に `piece_bottom_offset` の定義（重心から下端までの距離、下向きが正）と余白の式を追加 |
