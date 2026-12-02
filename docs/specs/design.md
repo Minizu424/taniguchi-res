@@ -26,7 +26,7 @@
         │ カメラ・背景除去│ │ 輪郭→ゲーム内 │ │ 重力・衝突・  │
         │ ・輪郭抽出     │ │ 形状・サムネイル│ │ 静止・崩壊判定 │
         └──────────────┘ └──────────────┘ └──────────────┘
-         担当:              担当:              担当:
+         担当:              担当:              担当: 本田
 ```
 
 データの流れ（1ターン）:
@@ -43,7 +43,7 @@
 |------------------------|------|--------|------------------|
 | M1 vision（`src/vision/camera.py`, `src/vision/extraction.py`） | PC 内蔵カメラの起動・映像取得・再試行。撮影画像からの物体領域の抽出（YOLO を優先し、検出がなければ従来手法）。切り抜き画像の作成 | | OpenCV（cv2, cv2.dnn）、NumPy、`models/yolov8n-seg.onnx` |
 | M2 shape（`src/shape/piece_shape.py`） | 輪郭からゲーム内形状（頂点列）を作る。頂点数の上限（300）への間引き、基準倍率による拡大・縮小、面積・長さの制限。選択画面用のサムネイル作成 | | NumPy、OpenCV（cv2.resize などの画像操作のみ） |
-| M3 physics（`src/physics/world.py`） | 重力・衝突の2D物理演算。凹形状の衝突（凸多角形への分解）、物理演算の停止・再開、床との接触（崩壊）の判定、静止の判定、タワーの最上部の高さ | | pymunk（要確認、D-01）、NumPy、M2 の `PieceShape`（データ型のみ） |
+| M3 physics（`src/physics/world.py`） | 重力・衝突の2D物理演算。凹形状の衝突（凸多角形への分解）、物理演算の停止・再開、床との接触（崩壊）の判定、静止の判定、タワーの最上部の高さ | 本田 | pymunk（要確認、D-01）、NumPy、M2 の `PieceShape`（データ型のみ） |
 | M4 game（`src/game/controller.py`, `src/game/turn.py`, `src/game/aim.py`, `src/game/scroll.py`, `src/game/config.py`） | 画面の状態遷移、先攻の決定・ターン交代・勝利数、落下前の位置・角度の操作と制限時間、表示範囲のスクロール。定数（暫定値・試遊で決める値）の一元管理 | | M1・M2・M3 の公開インタフェース、Python 標準ライブラリ（random, math, dataclasses, enum）。**PyQt5 には依存しない** |
 | M5 ui（`src/ui/main_window.py`, `src/ui/renderer.py`, `src/ui/coords.py`, `src/main.py`） | ウィンドウ・各画面の表示、入力イベントの受け取りとゲーム画面座標への換算、表示倍率の計算と黒い帯、毎フレームの `tick` 呼び出し | | PyQt5、NumPy、M4 の公開インタフェース（`GameController` と `GameView`） |
 
@@ -254,7 +254,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
   - `is_settled` は `step` のたびに、全オブジェクトの並進速度 ≤ `settle_speed` かつ角速度 ≤ `settle_angular_speed_deg` の継続時間を数え、条件を外れたら0に戻す（AC-008-2, AC-008-7）。休止（スリープ）機能を有効にする（AC-007-7）。
   - 床は画面の左右の外側まで延ばす（9章 D-07）。
 - 例外: 頂点数が3未満の形状を `add_piece` したら `ValueError`。
-- 担当者:
+- 担当者: 本田
 - 対応REQ: REQ-007（AC-007-1〜AC-007-7）、REQ-008（AC-008-1, AC-008-2, AC-008-5〜AC-008-8, AC-008-11）、NFR-002, NFR-003
 
 ### DES-010: `load_layout(path: str) -> list[tuple[PieceShape, Pose]]`（`src/physics/layout.py`）
@@ -262,7 +262,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 - ファイル形式: `{"pieces": [{"vertices": [[x, y], ...], "x": 640.0, "y": 500.0, "angle_deg": 0.0}, ...]}`。頂点は重心を原点とした px。最後の要素が落とすオブジェクト。置き場所は `tests/data/layouts/`（5種類、NFR-003-1 の (1)〜(5)）。
 - 事前条件 / 事後条件: 各オブジェクトの頂点数は3以上。
 - 例外: 形式が違えば `ValueError`。
-- 担当者:
+- 担当者: 本田
 - 対応REQ: NFR-003
 
 ### M4 game
