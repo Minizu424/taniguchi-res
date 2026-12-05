@@ -321,5 +321,46 @@ class TestMakeCutout(unittest.TestCase):
             extraction.make_cutout(self.make_image(), np.zeros((60, 80), dtype=np.uint8))
 
 
+class TestExtractorModelLoad(unittest.TestCase):
+    """T-010: Extractor のモデル読み込みと ModelLoadError（REQ-003 AC-003-5 / DES-003、6章）。"""
+
+    def test_req_003_missing_model_path_raises_model_load_error(self):
+        """REQ-003 (AC-003-5, 6章): 存在しないパスを渡すと ModelLoadError。"""
+        extraction = load_extraction()
+        missing = os.path.join(REPO_ROOT, "models", "no_such_model.onnx")
+        self.assertFalse(os.path.exists(missing))
+        with self.assertRaises(extraction.ModelLoadError):
+            extraction.Extractor(missing)
+
+    def test_req_003_unreadable_model_file_raises_model_load_error(self):
+        """REQ-003 (AC-003-5, 6章): ONNX として読めないファイルを渡すと ModelLoadError。"""
+        import tempfile
+
+        extraction = load_extraction()
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = os.path.join(tmp, "broken.onnx")
+            with open(broken, "wb") as f:
+                f.write(b"this is not an onnx model")
+            with self.assertRaises(extraction.ModelLoadError):
+                extraction.Extractor(broken)
+
+    def test_req_003_model_load_error_is_an_exception(self):
+        """REQ-003 (6章): ModelLoadError は Exception の派生クラス（main() で捕まえられる）。"""
+        extraction = load_extraction()
+        self.assertTrue(issubclass(extraction.ModelLoadError, Exception))
+
+    def test_req_003_extractor_can_be_created_with_yolov8n_seg_onnx(self):
+        """REQ-003 (AC-003-5): models/yolov8n-seg.onnx を渡すと例外なく作れる。"""
+        extraction = load_extraction()
+        extractor = extraction.Extractor(MODEL_PATH)
+        self.assertIsInstance(extractor, extraction.Extractor)
+
+    def test_req_003_extractor_accepts_score_min_and_min_area_ratio(self):
+        """REQ-003 (DES-003): score_min, min_area_ratio をキーワード引数で渡して作れる。"""
+        extraction = load_extraction()
+        extractor = extraction.Extractor(MODEL_PATH, score_min=0.6, min_area_ratio=0.02)
+        self.assertIsInstance(extractor, extraction.Extractor)
+
+
 if __name__ == "__main__":
     unittest.main()
