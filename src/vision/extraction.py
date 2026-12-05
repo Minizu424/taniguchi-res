@@ -1,14 +1,22 @@
 """M1 vision: 物体抽出（design.md 3.3、DES-002〜DES-004）。
 
 T-005 で Candidate と ExtractionResult を、T-007 で normalize_capture を、
-T-009 で make_cutout を定義した。
+T-009 で make_cutout を、T-011 で Extractor のモデル読み込みと ModelLoadError を定義した。
 """
 
+import logging
+import os
 from dataclasses import dataclass
 from typing import Literal
 
 import cv2
 import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+class ModelLoadError(Exception):
+    """モデルファイルを読み込めないときに Extractor のコンストラクタが送出する（DES-003、6章）。"""
 
 
 @dataclass
@@ -74,3 +82,27 @@ def make_cutout(image: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, tuple[
     cutout[:, :, :3] = image[y:y + h, x:x + w, :3]
     cutout[:, :, 3] = np.where(inside[y:y + h, x:x + w], 255, 0)
     return cutout, (x, y, w, h)
+
+
+class Extractor:
+    """撮影画像から物体の候補を抽出する（DES-003）。"""
+
+    def __init__(self, model_path: str, score_min: float = 0.5, min_area_ratio: float = 0.01):
+        """YOLOv8n-seg（ONNX）を cv2.dnn で読み込む。読めなければ ModelLoadError（6章）。"""
+        self.model_path = model_path
+        self.score_min = score_min
+        self.min_area_ratio = min_area_ratio
+        if not os.path.isfile(model_path):
+            raise ModelLoadError(f"モデルファイルが見つかりません: {model_path}")
+        try:
+            net = cv2.dnn.readNetFromONNX(model_path)
+        except cv2.error as e:
+            logger.exception("モデルファイルを読み込めません: %s", model_path)
+            raise ModelLoadError(f"モデルファイルを読み込めません: {model_path}") from e
+        if net.empty():
+            raise ModelLoadError(f"モデルファイルを読み込めません: {model_path}")
+        self._net = net
+
+    def extract_candidates(self, image: np.ndarray) -> ExtractionResult:
+        """候補を抽出する。T-013・T-016 で実装する。"""
+        raise NotImplementedError
