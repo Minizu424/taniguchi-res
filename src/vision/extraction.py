@@ -1,6 +1,7 @@
-"""M1 vision: 物体抽出（design.md 3.3、DES-002、DES-003）。
+"""M1 vision: 物体抽出（design.md 3.3、DES-002〜DES-004）。
 
-T-005 で Candidate と ExtractionResult を、T-007 で normalize_capture を定義した。
+T-005 で Candidate と ExtractionResult を、T-007 で normalize_capture を、
+T-009 で make_cutout を定義した。
 """
 
 from dataclasses import dataclass
@@ -50,3 +51,26 @@ def normalize_capture(image: np.ndarray, long_side: int = 1280) -> np.ndarray:
         new_w, new_h = max(1, round(width * scale)), long_side
     interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
     return cv2.resize(image, (new_w, new_h), interpolation=interpolation)
+
+
+def make_cutout(image: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """マスクの外接長方形で切り出した BGRA 画像と bbox (x, y, w, h) を返す（DES-004）。
+
+    マスクの値が 255 の画素を物体とみなし、それ以外のアルファを 0 にする。
+    image と mask の H, W が違う場合、マスクに 255 の画素がない場合は ValueError。
+    """
+    if image.shape[:2] != mask.shape[:2]:
+        raise ValueError("image and mask must have the same height and width")
+    inside = mask == 255
+    if not np.any(inside):
+        raise ValueError("mask has no pixel of value 255")
+
+    ys = np.flatnonzero(np.any(inside, axis=1))
+    xs = np.flatnonzero(np.any(inside, axis=0))
+    x, y = int(xs[0]), int(ys[0])
+    w, h = int(xs[-1]) - x + 1, int(ys[-1]) - y + 1
+
+    cutout = np.empty((h, w, 4), dtype=np.uint8)
+    cutout[:, :, :3] = image[y:y + h, x:x + w, :3]
+    cutout[:, :, 3] = np.where(inside[y:y + h, x:x + w], 255, 0)
+    return cutout, (x, y, w, h)
