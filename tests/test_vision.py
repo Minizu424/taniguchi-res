@@ -236,5 +236,90 @@ class TestNormalizeCapture(unittest.TestCase):
             extraction.normalize_capture(np.zeros((480, 640, 3), dtype=np.float32))
 
 
+class TestMakeCutout(unittest.TestCase):
+    """T-008: 切り抜き画像の作成 make_cutout（REQ-003 AC-003-1, REQ-004 AC-004-1 / DES-004）。"""
+
+    COLOR = (40, 120, 220)  # B, G, R
+
+    def make_image(self, height=60, width=80):
+        """単色の BGR 画像を作る。"""
+        import numpy as np
+
+        image = np.zeros((height, width, 3), dtype=np.uint8)
+        image[:, :] = self.COLOR
+        return image
+
+    def make_rect_mask(self, height=60, width=80, x=10, y=20, w=30, h=15):
+        """(x, y) から幅 w・高さ h の長方形が 255 のマスクを作る。"""
+        import numpy as np
+
+        mask = np.zeros((height, width), dtype=np.uint8)
+        mask[y:y + h, x:x + w] = 255
+        return mask
+
+    def test_req_003_bbox_matches_bounding_rect_of_mask(self):
+        """REQ-003 (AC-003-1): bbox がマスクの外接長方形 (x, y, w, h) と一致する。"""
+        extraction = load_extraction()
+        _, bbox = extraction.make_cutout(self.make_image(), self.make_rect_mask())
+        self.assertEqual(tuple(bbox), (10, 20, 30, 15))
+        for value in bbox:
+            self.assertIsInstance(value, int)
+
+    def test_req_004_cutout_is_bgra_with_size_of_bbox(self):
+        """REQ-004 (AC-004-1): 出力は BGRA の uint8 で、大きさが bbox の (h, w) と一致する。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        cutout, bbox = extraction.make_cutout(self.make_image(), self.make_rect_mask())
+        self.assertEqual(cutout.dtype, np.uint8)
+        self.assertEqual(cutout.shape, (bbox[3], bbox[2], 4))
+
+    def test_req_003_cutout_keeps_bgr_colors_inside_mask(self):
+        """REQ-003 (AC-003-1): マスク内の BGR は撮影画像の色のまま。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        cutout, _ = extraction.make_cutout(self.make_image(), self.make_rect_mask())
+        self.assertTrue(np.all(cutout[:, :, :3] == self.COLOR))
+
+    def test_req_003_alpha_is_255_inside_rect_mask(self):
+        """REQ-003 (AC-003-1): 長方形のマスクでは、マスク内のアルファがすべて 255。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        cutout, _ = extraction.make_cutout(self.make_image(), self.make_rect_mask())
+        self.assertTrue(np.all(cutout[:, :, 3] == 255))
+
+    def test_req_003_alpha_is_0_outside_mask_and_255_inside(self):
+        """REQ-003 (AC-003-1): L 字のマスクでは、bbox 内のマスク外のアルファが 0、マスク内が 255。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        mask = np.zeros((60, 80), dtype=np.uint8)
+        mask[20:35, 10:40] = 255  # 横棒: x=10..39, y=20..34
+        mask[35:50, 10:20] = 255  # 縦棒: x=10..19, y=35..49
+        cutout, bbox = extraction.make_cutout(self.make_image(), mask)
+        self.assertEqual(tuple(bbox), (10, 20, 30, 30))
+        expected_alpha = mask[20:50, 10:40]
+        np.testing.assert_array_equal(cutout[:, :, 3], expected_alpha)
+        self.assertTrue(np.all(cutout[15:, 10:, 3] == 0))  # L 字の右下（マスク外）
+
+    def test_req_003_size_mismatch_raises_value_error(self):
+        """REQ-003 (DES-004): 画像とマスクの H, W が違えば ValueError。"""
+        extraction = load_extraction()
+        with self.assertRaises(ValueError):
+            extraction.make_cutout(self.make_image(60, 80), self.make_rect_mask(60, 81))
+        with self.assertRaises(ValueError):
+            extraction.make_cutout(self.make_image(60, 80), self.make_rect_mask(61, 80))
+
+    def test_req_003_empty_mask_raises_value_error(self):
+        """REQ-003 (DES-004): マスクに 255 の画素がなければ ValueError。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        with self.assertRaises(ValueError):
+            extraction.make_cutout(self.make_image(), np.zeros((60, 80), dtype=np.uint8))
+
+
 if __name__ == "__main__":
     unittest.main()
