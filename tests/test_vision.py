@@ -154,5 +154,87 @@ class TestExtractionResult(unittest.TestCase):
         self.assertEqual(names, ["candidates", "method"])
 
 
+def make_bgr_image(width, height):
+    """幅 width・高さ height の BGR uint8 画像（中身はグラデーション）を作る。"""
+    import numpy as np
+
+    image = np.zeros((height, width, 3), dtype=np.uint8)
+    image[:, :, 0] = (np.arange(width) % 256).astype(np.uint8)[np.newaxis, :]
+    image[:, :, 1] = (np.arange(height) % 256).astype(np.uint8)[:, np.newaxis]
+    image[:, :, 2] = 128
+    return image
+
+
+class TestNormalizeCapture(unittest.TestCase):
+    """T-006: 撮影画像の正規化 normalize_capture（REQ-003, REQ-005 / DES-002、9章 D-05）。"""
+
+    # (幅, 高さ): 横長・縦長・正方形
+    SIZES = [(640, 480), (480, 640), (2000, 2000)]
+
+    def test_req_005_long_side_becomes_1280(self):
+        """REQ-005 (AC-005-4 の前提): 横長・縦長・正方形の画像で、出力の長辺が 1280。"""
+        extraction = load_extraction()
+        for width, height in self.SIZES:
+            with self.subTest(size=(width, height)):
+                out = extraction.normalize_capture(make_bgr_image(width, height))
+                self.assertEqual(max(out.shape[0], out.shape[1]), 1280)
+
+    def test_req_005_aspect_ratio_is_kept_within_1px(self):
+        """REQ-005: 縦横比が保たれる（短辺が期待値から1px以内）。長辺の向きも変わらない。"""
+        extraction = load_extraction()
+        for width, height in self.SIZES:
+            with self.subTest(size=(width, height)):
+                out = extraction.normalize_capture(make_bgr_image(width, height))
+                out_h, out_w = out.shape[:2]
+                scale = 1280 / max(width, height)
+                self.assertLessEqual(abs(out_w - width * scale), 1.0)
+                self.assertLessEqual(abs(out_h - height * scale), 1.0)
+
+    def test_req_003_output_is_bgr_uint8_hw3(self):
+        """REQ-003: 出力は BGR の uint8 (H, W, 3)。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        for width, height in self.SIZES:
+            with self.subTest(size=(width, height)):
+                out = extraction.normalize_capture(make_bgr_image(width, height))
+                self.assertIsInstance(out, np.ndarray)
+                self.assertEqual(out.dtype, np.uint8)
+                self.assertEqual(out.ndim, 3)
+                self.assertEqual(out.shape[2], 3)
+
+    def test_req_003_channel_order_is_kept(self):
+        """REQ-003: チャンネルの並び（BGR）を入れ替えない。単色画像は同じ色のまま。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        image = np.zeros((480, 640, 3), dtype=np.uint8)
+        image[:, :] = (200, 100, 30)  # B, G, R
+        out = extraction.normalize_capture(image)
+        np.testing.assert_array_equal(out[out.shape[0] // 2, out.shape[1] // 2], [200, 100, 30])
+
+    def test_req_003_long_side_argument_is_used(self):
+        """REQ-003 (DES-002): long_side を指定すると、その長さが長辺になる。"""
+        extraction = load_extraction()
+        out = extraction.normalize_capture(make_bgr_image(640, 480), long_side=320)
+        self.assertEqual(out.shape[:2], (240, 320))
+
+    def test_req_003_2d_image_raises_value_error(self):
+        """REQ-003 (DES-002): 2次元（グレースケール）の入力は ValueError。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        with self.assertRaises(ValueError):
+            extraction.normalize_capture(np.zeros((480, 640), dtype=np.uint8))
+
+    def test_req_003_float_image_raises_value_error(self):
+        """REQ-003 (DES-002): float の入力は ValueError。"""
+        import numpy as np
+
+        extraction = load_extraction()
+        with self.assertRaises(ValueError):
+            extraction.normalize_capture(np.zeros((480, 640, 3), dtype=np.float32))
+
+
 if __name__ == "__main__":
     unittest.main()
