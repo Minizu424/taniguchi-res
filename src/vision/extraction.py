@@ -1,11 +1,12 @@
-"""M1 vision: 物体抽出のデータ型（design.md 3.3、DES-003）。
+"""M1 vision: 物体抽出（design.md 3.3、DES-002、DES-003）。
 
-T-005 では Candidate と ExtractionResult のみを定義する。
+T-005 で Candidate と ExtractionResult を、T-007 で normalize_capture を定義した。
 """
 
 from dataclasses import dataclass
 from typing import Literal
 
+import cv2
 import numpy as np
 
 
@@ -27,3 +28,25 @@ class ExtractionResult:
 
     candidates: list[Candidate]  # 0 個以上
     method: Literal["yolo", "classic", "none"]  # none は候補0個（AC-003-3）
+
+
+def normalize_capture(image: np.ndarray, long_side: int = 1280) -> np.ndarray:
+    """撮影画像を、縦横比を保って長辺が long_side になるよう拡大・縮小する（DES-002、9章 D-05）。
+
+    入力は (H, W, 3) の uint8（BGR）。形式が違えば ValueError。
+    """
+    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] != 3:
+        raise ValueError("image must be an ndarray of shape (H, W, 3)")
+    if image.dtype != np.uint8:
+        raise ValueError("image must be uint8")
+    height, width = image.shape[:2]
+    if height == 0 or width == 0:
+        raise ValueError("image must not be empty")
+
+    scale = long_side / max(height, width)
+    if width >= height:
+        new_w, new_h = long_side, max(1, round(height * scale))
+    else:
+        new_w, new_h = max(1, round(width * scale)), long_side
+    interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+    return cv2.resize(image, (new_w, new_h), interpolation=interpolation)
