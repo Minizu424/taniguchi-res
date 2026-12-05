@@ -362,5 +362,130 @@ class TestExtractorModelLoad(unittest.TestCase):
         self.assertIsInstance(extractor, extraction.Extractor)
 
 
+# 従来手法のテスト用の合成画像（1280×960 = 1,228,800 px。1% は 12,288 px）。
+# 円・三角形は YOLOv8n-seg に frisbee・kite として 0.5 以上で検出されることがあるため使わない。
+# 下の図形は、複数の配色で YOLO の最大スコアが 0.11 未満であることを確認済み。
+SYNTH_W, SYNTH_H = 1280, 960
+
+
+def draw_l_shape(image, color):
+    """L 字形（55,000 px、約 4.5%）。"""
+    import cv2
+
+    cv2.rectangle(image, (100, 100), (399, 199), color, -1)
+    cv2.rectangle(image, (100, 200), (199, 449), color, -1)
+
+
+def draw_u_shape(image, color):
+    """U 字形（約 3.8%）。"""
+    import cv2
+
+    cv2.rectangle(image, (100, 600), (399, 679), color, -1)
+    cv2.rectangle(image, (100, 500), (179, 599), color, -1)
+    cv2.rectangle(image, (320, 500), (399, 599), color, -1)
+
+
+def draw_bar(image, color):
+    """細長い長方形（500×80 = 40,000 px、約 3.3%）。"""
+    import cv2
+
+    cv2.rectangle(image, (600, 450), (1099, 529), color, -1)
+
+
+def draw_t_shape(image, color):
+    """T 字形（約 2.7%）。"""
+    import cv2
+
+    cv2.rectangle(image, (600, 650), (899, 719), color, -1)
+    cv2.rectangle(image, (715, 720), (784, 899), color, -1)
+
+
+def make_scene(background, color, drawers):
+    """単色の背景に図形を描いた BGR 画像を作る。"""
+    import numpy as np
+
+    image = np.zeros((SYNTH_H, SYNTH_W, 3), dtype=np.uint8)
+    image[:, :] = background
+    for draw in drawers:
+        draw(image, color)
+    return image
+
+
+# (背景色, 図形の色, 図形)。背景色は白・濃い灰色の2色
+SHAPE_SCENES = [
+    ((255, 255, 255), (40, 40, 200), [draw_l_shape, draw_u_shape, draw_bar]),
+    ((40, 40, 40), (0, 200, 255), [draw_l_shape, draw_t_shape]),
+]
+
+
+class TestClassicExtraction(unittest.TestCase):
+    """T-012: 従来手法による抽出と「検出なし」（REQ-003 AC-003-6, AC-003-3 / DES-003 手順2・3）。"""
+
+    def make_extractor(self):
+        extraction = load_extraction()
+        return extraction.Extractor(MODEL_PATH)
+
+    def test_req_003_ac_003_6_method_is_classic_and_one_candidate_per_shape(self):
+        """REQ-003 (AC-003-6): 単色の背景の図形は method="classic" で、図形の数と候補の数が一致する。"""
+        extractor = self.make_extractor()
+        for background, color, drawers in SHAPE_SCENES:
+            with self.subTest(background=background):
+                result = extractor.extract_candidates(make_scene(background, color, drawers))
+                self.assertEqual(result.method, "classic")
+                self.assertEqual(len(result.candidates), len(drawers))
+
+    def test_req_003_ac_003_6_area_below_1_percent_is_not_a_candidate(self):
+        """REQ-003 (AC-003-6): 画像の面積の1%未満の図形は候補にならず、1%以上の図形は候補になる。"""
+        import cv2
+
+        extractor = self.make_extractor()
+        image = make_scene((180, 180, 255), (120, 40, 0), [])  # 背景: ピンク
+        cv2.rectangle(image, (300, 300), (439, 439), (120, 40, 0), -1)  # 140×140 = 19,600 px（約 1.6%）
+        cv2.rectangle(image, (900, 600), (969, 669), (120, 40, 0), -1)  # 70×70 = 4,900 px（約 0.4%）
+        result = extractor.extract_candidates(image)
+        self.assertEqual(result.method, "classic")
+        self.assertEqual(len(result.candidates), 1)
+        x, y, w, h = result.candidates[0].bbox
+        self.assertLessEqual(abs(x - 300), 2)
+        self.assertLessEqual(abs(y - 300), 2)
+        self.assertLessEqual(abs(w - 140), 4)
+        self.assertLessEqual(abs(h - 140), 4)
+
+    def test_req_003_ac_003_6_only_small_shape_gives_none(self):
+        """REQ-003 (AC-003-6, AC-003-3): 1%未満の図形しかなければ method="none" で候補0個。"""
+        import cv2
+
+        extractor = self.make_extractor()
+        image = make_scene((255, 255, 255), (40, 40, 200), [])
+        cv2.rectangle(image, (900, 600), (969, 669), (40, 40, 200), -1)  # 約 0.4%
+        result = extractor.extract_candidates(image)
+        self.assertEqual(result.method, "none")
+        self.assertEqual(result.candidates, [])
+
+    def test_req_003_ac_003_6_candidate_fields(self):
+        """REQ-003 (AC-003-6): 各候補の contour が3点以上、mask が画像と同じ大きさ、score == 1.0、source == "classic"。"""
+        extractor = self.make_extractor()
+        for background, color, drawers in SHAPE_SCENES:
+            with self.subTest(background=background):
+                result = extractor.extract_candidates(make_scene(background, color, drawers))
+                self.assertGreater(len(result.candidates), 0)
+                for candidate in result.candidates:
+                    self.assertEqual(candidate.contour.ndim, 2)
+                    self.assertEqual(candidate.contour.shape[1], 2)
+                    self.assertGreaterEqual(candidate.contour.shape[0], 3)
+                    self.assertEqual(candidate.mask.shape, (SYNTH_H, SYNTH_W))
+                    self.assertEqual(candidate.score, 1.0)
+                    self.assertEqual(candidate.source, "classic")
+
+    def test_req_003_ac_003_3_plain_image_gives_none(self):
+        """REQ-003 (AC-003-3): 図形のない単色の画像では method="none" かつ候補が0個。"""
+        extractor = self.make_extractor()
+        for background in [(255, 255, 255), (40, 40, 40), (180, 180, 255)]:
+            with self.subTest(background=background):
+                result = extractor.extract_candidates(make_scene(background, (0, 0, 0), []))
+                self.assertEqual(result.method, "none")
+                self.assertEqual(result.candidates, [])
+
+
 if __name__ == "__main__":
     unittest.main()
