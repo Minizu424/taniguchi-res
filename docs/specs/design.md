@@ -1,6 +1,6 @@
 # 設計書: 〈アプリ名〉
 
-- バージョン: v0.3
+- バージョン: v0.4
 - 対応する要求仕様書: docs/specs/requirements.md v1.0
 
 > 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk の使用を想定しているが、AGENTS.md の「使ってよいライブラリ」に含まれないため、**採用には人間の確認が必要**である（9章 D-01）。
@@ -95,7 +95,7 @@ PieceShape（M2 が作る）
   length: float                         # 頂点間の最大距離（px）
   scale: float                          # 画像のピクセル → px の最終倍率
   cutout: ndarray (h, w, 4) uint8       # 描画用の切り抜き画像（scale を適用済み、重心が画像のどこにあるかを centroid_in_cutout に持つ）
-  centroid_in_cutout: tuple[float, float]
+  centroid_in_cutout: tuple[float, float]  # 切り抜き画像の中での重心（D-12）の位置。cutout の左上を原点とし、右が +x・下が +y の px。vertices をこの値だけ平行移動すると、cutout の上の物体の輪郭に重なる（誤差1px）
 
 Pose（M3 が返す）
   x: float; y: float                    # 重心のワールド座標
@@ -219,7 +219,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
   2. 頂点に `base_scale` を掛ける（AC-005-4）。
   3. 面積が `area_min` 未満・`area_max` 超なら、面積がその値に等しくなるよう縦横同じ倍率で拡大・縮小する（AC-005-5, AC-005-6）。
   4. 次に、長さが `length_min` 未満・`length_max` 超なら、長さがその値に等しくなるよう同様に拡大・縮小する（AC-005-7, AC-005-8。長さを優先）。
-  5. 重心（多角形の面としての重心。頂点の座標の平均ではない。D-12）を原点に平行移動し、切り抜き画像を最終倍率で拡大・縮小して `PieceShape` を作る。
+  5. 重心（多角形の面としての重心。頂点の座標の平均ではない。D-12）を原点に平行移動し、切り抜き画像を最終倍率で拡大・縮小して `PieceShape` を作る。`centroid_in_cutout` は、拡大・縮小後の切り抜き画像の左上を原点とした重心の位置（px）とする（3.3）。
 - 事前条件 / 事後条件: `length_min ≤ result.length ≤ length_max`。凹形状の頂点はそのまま保つ（AC-005-9）。頂点数は `params.max_vertices` 以下。
 - 例外: 輪郭の点数が3未満なら `ValueError`。
 - 担当者:
@@ -440,3 +440,4 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 | v0.1 | 2026-11-30 | 初版。5モジュール（vision / shape / physics / game / ui）への分割、公開インタフェース DES-001〜017、状態遷移、エラー処理、テスト方針、要求との対応表、設計判断 D-01〜11 を作成 |
 | v0.2 | 2026-12-02 | DES-013 に `piece_bottom_offset` の定義（重心から下端までの距離、下向きが正）と余白の式を追加 |
 | v0.3 | 2026-12-06 | 「重心」を多角形の面としての重心と定義（D-12 を追加）。3.3 の `PieceShape.vertices` と DES-007 の手順5に明記 |
+| v0.4 | 2026-12-06 | 3.3 の `PieceShape.centroid_in_cutout` と DES-007 の手順5に、切り抜き画像の左上を原点とした重心の位置（px）であることを明記 |
