@@ -2,7 +2,8 @@
 
 T-005 で Candidate と ExtractionResult を、T-007 で normalize_capture を、
 T-009 で make_cutout を、T-011 で Extractor のモデル読み込みと ModelLoadError を、
-T-013 で従来手法による抽出を定義した。YOLO による抽出は T-015・T-016 で実装する。
+T-013 で従来手法による抽出を、T-015 で YOLO の推論（前処理と検出結果の読み出し）を定義した。
+YOLO のマスクの復元と Candidate の作成は T-016 で実装する。
 """
 
 import logging
@@ -22,6 +23,52 @@ CLASSIC_COLOR_DIFF = 20.0
 CLASSIC_BORDER_PX = 4
 # 従来手法: 2値化の後にノイズを除くモルフォロジー処理のカーネルの大きさ（px）
 CLASSIC_MORPH_KERNEL = 5
+
+# YOLO: モデルの入力の大きさ（px、正方形）。yolov8n-seg.onnx の入力 (1, 3, 640, 640) に合わせる
+YOLO_INPUT_SIZE = 640
+# YOLO: レターボックスの余白の色（ultralytics の前処理と同じ灰色）
+YOLO_PAD_COLOR = (114, 114, 114)
+# YOLO: 出力 output0 の各行の並び（箱4 + クラス80 + マスク係数32 = 116）
+YOLO_NUM_CLASSES = 80
+YOLO_NUM_COEFFS = 32
+# YOLO: 重複した検出を除く NMS の IoU の閾値。仕様に定めがないため ultralytics の既定値 0.7 とした
+YOLO_NMS_IOU = 0.7
+
+
+@dataclass
+class YoloDetection:
+    """YOLO の検出1つ（内部用。T-015）。"""
+
+    box: tuple[float, float, float, float]  # (x, y, w, h)。撮影画像の座標
+    score: float  # 信頼度（クラスごとの確率の最大値）
+    class_id: int  # 最も確率の高いクラスの番号（COCO）
+    coeffs: np.ndarray  # (32,) float32。マスク係数
+
+
+@dataclass
+class LetterboxParams:
+    """撮影画像をモデルの入力へ写したときの倍率と余白（内部用）。入力座標 = 画像座標 × scale + pad。"""
+
+    scale: float
+    pad_x: int
+    pad_y: int
+
+
+def _letterbox_params(height: int, width: int, size: int = YOLO_INPUT_SIZE) -> LetterboxParams:
+    """縦横比を保って size×size に収めるときの倍率と、中央に置くための余白を返す。"""
+    scale = min(size / height, size / width)
+    new_w, new_h = round(width * scale), round(height * scale)
+    return LetterboxParams(scale=scale, pad_x=(size - new_w) // 2, pad_y=(size - new_h) // 2)
+
+
+def _letterbox(image: np.ndarray, params: LetterboxParams, size: int = YOLO_INPUT_SIZE) -> np.ndarray:
+    """撮影画像を縦横比を保って縮小し、灰色の余白で size×size にする（BGR のまま）。"""
+    height, width = image.shape[:2]
+    new_w, new_h = round(width * params.scale), round(height * params.scale)
+    resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    canvas = np.full((size, size, 3), YOLO_PAD_COLOR, dtype=np.uint8)
+    canvas[params.pad_y:params.pad_y + new_h, params.pad_x:params.pad_x + new_w] = resized
+    return canvas
 
 
 class ModelLoadError(Exception):
@@ -133,8 +180,61 @@ class Extractor:
             return ExtractionResult(candidates=classic_candidates, method="classic")
         return ExtractionResult(candidates=[], method="none")
 
+    def _yolo_detect(self, image: np.ndarray) -> tuple[list[YoloDetection], np.ndarray]:
+        """YOLO の推論を行い、信頼度 score_min 以上の検出の一覧とマスクのプロトタイプを返す（T-015）。
+
+        - 前処理: レターボックスで 640×640 にし、RGB・0〜1 に変換する。
+        - 出力 output0 (1, 116, 8400) から、箱 (cx, cy, w, h)・クラスごとの確率・マスク係数を読み出す。
+        - 信頼度が score_min 未満の検出を除き、重複を NMS で除く。
+        - 箱は撮影画像の座標に戻し、画像の範囲に収める。
+        - プロトタイプは output1 の (32, 160, 160)（モデルの入力座標の 1/4）。T-016 でマスクの復元に使う。
+        """
+        _check_bgr_image(image)
+        height, width = image.shape[:2]
+        params = _letterbox_params(height, width)
+        blob = cv2.dnn.blobFromImage(
+            _letterbox(image, params), scalefactor=1.0 / 255.0,
+            size=(YOLO_INPUT_SIZE, YOLO_INPUT_SIZE), swapRB=True, crop=False,
+        )
+        self._net.setInput(blob)
+        output0, output1 = self._net.forward(["output0", "output1"])
+
+        rows = output0[0].T  # (8400, 116)
+        class_scores = rows[:, 4:4 + YOLO_NUM_CLASSES]
+        class_ids = np.argmax(class_scores, axis=1)
+        scores = class_scores[np.arange(len(rows)), class_ids]
+        keep = scores >= self.score_min
+        rows, class_ids, scores = rows[keep], class_ids[keep], scores[keep]
+        protos = output1[0]
+        if len(rows) == 0:
+            return [], protos
+
+        # 箱 (cx, cy, w, h)（入力座標）→ (x, y, w, h)（撮影画像の座標）
+        cx, cy, bw, bh = rows[:, 0], rows[:, 1], rows[:, 2], rows[:, 3]
+        x1 = (cx - bw / 2 - params.pad_x) / params.scale
+        y1 = (cy - bh / 2 - params.pad_y) / params.scale
+        x2 = (cx + bw / 2 - params.pad_x) / params.scale
+        y2 = (cy + bh / 2 - params.pad_y) / params.scale
+        x1, x2 = np.clip(x1, 0, width), np.clip(x2, 0, width)
+        y1, y2 = np.clip(y1, 0, height), np.clip(y2, 0, height)
+
+        boxes = [[float(a), float(b), float(c - a), float(d - b)] for a, b, c, d in zip(x1, y1, x2, y2)]
+        indices = cv2.dnn.NMSBoxes(boxes, scores.astype(float).tolist(), self.score_min, YOLO_NMS_IOU)
+        detections = []
+        for i in np.array(indices).reshape(-1):
+            x, y, w, h = boxes[i]
+            if w <= 0 or h <= 0:
+                continue
+            detections.append(YoloDetection(
+                box=(x, y, w, h),
+                score=float(scores[i]),
+                class_id=int(class_ids[i]),
+                coeffs=rows[i, 4 + YOLO_NUM_CLASSES:4 + YOLO_NUM_CLASSES + YOLO_NUM_COEFFS].astype(np.float32),
+            ))
+        return detections, protos
+
     def _extract_yolo(self, image: np.ndarray) -> list[Candidate]:
-        """YOLO による抽出。T-015・T-016 で実装するまでは常に「検出なし」とする（T-013 の完了条件）。"""
+        """YOLO による抽出。T-016 で実装するまでは常に「検出なし」とする（T-013 の完了条件）。"""
         return []
 
     def _extract_classic(self, image: np.ndarray) -> list[Candidate]:
