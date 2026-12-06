@@ -620,7 +620,6 @@ class TestYoloInference(unittest.TestCase):
             self.assertGreaterEqual(det.score, 0.9)
 
 
-
 class TestYoloCandidates(unittest.TestCase):
     """T-016: YOLO のマスクの復元と Candidate の作成、抽出の順序（REQ-003 AC-003-5, AC-003-6, AC-003-3 / DES-003）。"""
 
@@ -697,6 +696,80 @@ class TestYoloCandidates(unittest.TestCase):
         self.assertEqual(detections, [])
         result = self.extractor.extract_candidates(image)
         self.assertEqual(result.method, "classic")
+
+
+# 存在しないカメラのデバイス番号（T-017 の完了条件の例）
+MISSING_DEVICE_INDEX = 99
+
+
+def load_camera():
+    """src.vision.camera を読み込む。未実装のときは各テストが個別に失敗する。"""
+    return importlib.import_module("src.vision.camera")
+
+
+class TestCameraFailure(unittest.TestCase):
+    """T-017: Camera の失敗時の動作（REQ-002 AC-002-4, AC-002-7 / DES-001）。
+
+    実際のカメラには触れないよう、存在しないデバイス番号だけを使う。
+    """
+
+    def make_missing_camera(self):
+        return load_camera().Camera(MISSING_DEVICE_INDEX)
+
+    def test_req_002_ac_002_4_open_missing_device_returns_false_without_exception(self):
+        """REQ-002 (AC-002-4): 存在しないデバイス番号で open() が例外を出さずに False を返す。"""
+        camera = self.make_missing_camera()
+        try:
+            self.assertIs(camera.open(), False)
+        finally:
+            camera.close()
+
+    def test_req_002_ac_002_4_read_after_failed_open_returns_none(self):
+        """REQ-002 (AC-002-4): open() に失敗した後の read() が例外を出さずに None を返す。"""
+        camera = self.make_missing_camera()
+        try:
+            camera.open()
+            self.assertIsNone(camera.read())
+        finally:
+            camera.close()
+
+    def test_req_002_ac_002_4_read_without_open_returns_none(self):
+        """REQ-002 (AC-002-4) / DES-001: open() を呼ぶ前の read() も例外を出さずに None を返す。"""
+        camera = self.make_missing_camera()
+        self.assertIsNone(camera.read())
+
+    def test_req_002_ac_002_7_open_twice_does_not_raise(self):
+        """REQ-002 (AC-002-7): open() を2回呼んでも（再試行）例外が出ず、どちらも False を返す。"""
+        camera = self.make_missing_camera()
+        try:
+            self.assertIs(camera.open(), False)
+            self.assertIs(camera.open(), False)
+        finally:
+            camera.close()
+
+    def test_req_002_ac_002_4_is_opened_is_false_after_failed_open(self):
+        """REQ-002 (AC-002-4) / DES-001: open() に失敗した後の is_opened() は False。"""
+        camera = self.make_missing_camera()
+        try:
+            camera.open()
+            self.assertIs(camera.is_opened(), False)
+        finally:
+            camera.close()
+
+    def test_req_002_ac_002_7_is_opened_is_false_after_close(self):
+        """REQ-002 (AC-002-7) / DES-001: close() の後に is_opened() が False になる（close() を2回呼んでも例外が出ない）。"""
+        camera = self.make_missing_camera()
+        camera.open()
+        camera.close()
+        self.assertIs(camera.is_opened(), False)
+        camera.close()
+        self.assertIs(camera.is_opened(), False)
+
+    def test_req_002_default_device_index_is_0(self):
+        """REQ-002 / DES-001: Camera() の device_index の既定値は 0（作るだけではカメラを起動しない）。"""
+        camera = load_camera().Camera()
+        self.assertEqual(camera.device_index, 0)
+        self.assertIs(camera.is_opened(), False)
 
 
 if __name__ == "__main__":
