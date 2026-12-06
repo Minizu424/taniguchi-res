@@ -2,6 +2,7 @@
 T-023: polygon_area・max_length（DES-006）。
 T-025: build_piece_shape の基準倍率と面積の制限（DES-007 手順1〜3）。
 T-026: build_piece_shape の長さの制限・優先順位・凹形状・重心（DES-007 手順1, 4, 5）。
+T-027: build_piece_shape の centroid_in_cutout（design.md 3.3、DES-007 手順5）と輪郭の点数の確認。
 """
 
 import dataclasses
@@ -596,6 +597,86 @@ class TestBuildPieceShapeLengthAndShape(unittest.TestCase):
                 self.assertLessEqual(abs(h - 40 * piece.scale), 1.0)
                 self.assertEqual(piece.cutout.shape[2], 4)
                 self.assertEqual(piece.cutout.dtype, np.uint8)
+
+
+
+def make_candidate_from_mask(mask):
+    """実際の抽出と同じ手順（外側の輪郭・make_cutout）で、マスクから Candidate を作る。"""
+    import cv2
+
+    extraction = importlib.import_module("src.vision.extraction")
+    image = np.zeros((*mask.shape, 3), dtype=np.uint8)
+    image[:, :] = (30, 160, 90)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contour = max(contours, key=cv2.contourArea).reshape(-1, 2).astype(np.float64)
+    cutout, bbox = extraction.make_cutout(image, mask)
+    return extraction.Candidate(mask=mask, contour=contour, cutout=cutout, bbox=bbox, source="classic", score=1.0)
+
+
+def alpha_centroid(cutout):
+    """切り抜き画像の不透明な画素（アルファ > 127）の重心。左上の角を原点とし、画素 i の中心は i + 0.5。"""
+    ys, xs = np.nonzero(cutout[:, :, 3] > 127)
+    return np.array([xs.mean() + 0.5, ys.mean() + 0.5])
+
+
+class TestBuildPieceShapeCentroidInCutout(unittest.TestCase):
+    """T-027: centroid_in_cutout（design.md 3.3、DES-007 手順5）と輪郭の点数の確認（DES-007 例外）。"""
+
+    def masks(self):
+        """長方形・L字形（凹形状）のマスク（撮影画像と同じ大きさ）。"""
+        rect = np.zeros((480, 640), dtype=np.uint8)
+        rect[100:180, 200:360] = 255  # 160×80
+        l_shape = np.zeros((480, 640), dtype=np.uint8)
+        l_shape[100:150, 100:250] = 255
+        l_shape[150:300, 100:160] = 255
+        return [("rectangle", rect), ("l_shape", l_shape)]
+
+    def build(self, candidate, base_scale):
+        module = load_piece_shape()
+        params = module.SizeParams(base_scale=base_scale, area_min=1.0, area_max=1.0e9, length_min=1.0, length_max=1.0e6)
+        return module.build_piece_shape(candidate, params)
+
+    def test_req_005_dsg_007_centroid_in_cutout_matches_object_in_cutout(self):
+        """REQ-005 / DES-007 手順5・3.3: centroid_in_cutout が、切り抜き画像の中の物体の重心と一致する（誤差1px）。"""
+        for name, mask in self.masks():
+            for base_scale in (0.5, 1.0, 2.5):
+                with self.subTest(shape=name, base_scale=base_scale):
+                    piece = self.build(make_candidate_from_mask(mask), base_scale)
+                    self.assertEqual(len(piece.centroid_in_cutout), 2)
+                    np.testing.assert_allclose(piece.centroid_in_cutout, alpha_centroid(piece.cutout), atol=1.0)
+
+    def test_req_005_dsg_007_vertices_moved_by_centroid_in_cutout_lie_on_cutout(self):
+        """REQ-005 / 3.3: vertices を centroid_in_cutout だけ平行移動すると、切り抜き画像の範囲に収まり、物体の輪郭に重なる。
+
+        輪郭（cv2.findContours）の点は画素の中心を通るため、物体の端から半画素×倍率だけ内側にある。
+        そのため誤差は 1px + 0.5×倍率 とする。
+        """
+        for name, mask in self.masks():
+            for base_scale in (0.5, 1.0, 2.5):
+                with self.subTest(shape=name, base_scale=base_scale):
+                    piece = self.build(make_candidate_from_mask(mask), base_scale)
+                    moved = piece.vertices + np.asarray(piece.centroid_in_cutout)
+                    h, w = piece.cutout.shape[:2]
+                    self.assertGreaterEqual(moved[:, 0].min(), -1.0)
+                    self.assertGreaterEqual(moved[:, 1].min(), -1.0)
+                    self.assertLessEqual(moved[:, 0].max(), w + 1.0)
+                    self.assertLessEqual(moved[:, 1].max(), h + 1.0)
+                    # 各頂点の近く（1px + 0.5×倍率 以内）に、不透明な画素と透明な画素（または画像の外）の両方がある（＝輪郭の上）
+                    r = 1 + int(np.ceil(0.5 * piece.scale))
+                    alpha = np.pad(piece.cutout[:, :, 3] > 127, r + 1, constant_values=False)
+                    for x, y in moved:
+                        ix, iy = int(np.floor(x)) + r + 1, int(np.floor(y)) + r + 1
+                        window = alpha[iy - r:iy + r + 1, ix - r:ix + r + 1]
+                        self.assertTrue(window.any() and not window.all(), (x, y))
+
+    def test_req_005_dsg_007_fewer_than_3_contour_points_raise_value_error(self):
+        """REQ-005 / DES-007 例外: 輪郭の点数が3未満なら ValueError。"""
+        candidate = make_candidate(rect_contour(100, 100, 10, 10))
+        candidate.contour = candidate.contour[:2]
+        module = load_piece_shape()
+        params = module.SizeParams(base_scale=1.0, area_min=1.0, area_max=1.0e6, length_min=1.0, length_max=1.0e6)
+        with self.assertRaises(ValueError):
+            module.build_piece_shape(candidate, params)
 
 
 if __name__ == "__main__":
