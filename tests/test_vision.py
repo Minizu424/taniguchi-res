@@ -620,5 +620,84 @@ class TestYoloInference(unittest.TestCase):
             self.assertGreaterEqual(det.score, 0.9)
 
 
+
+class TestYoloCandidates(unittest.TestCase):
+    """T-016: YOLO のマスクの復元と Candidate の作成、抽出の順序（REQ-003 AC-003-5, AC-003-6, AC-003-3 / DES-003）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        extraction = load_extraction()
+        cls.extraction = extraction
+        cls.extractor = extraction.Extractor(MODEL_PATH)
+        cls.image = read_normalized("in_01.jpg")
+        cls.result = cls.extractor.extract_candidates(cls.image)
+
+    def test_req_003_ac_003_5_in_class_image_gives_yolo_candidates(self):
+        """REQ-003 (AC-003-5): クラス内の画像 in_01.jpg で method == "yolo"、候補が1つ以上。"""
+        self.assertEqual(self.result.method, "yolo")
+        self.assertGreaterEqual(len(self.result.candidates), 1)
+
+    def test_req_003_ac_003_5_mask_is_restored_to_capture_size(self):
+        """REQ-003 (AC-003-5): マスクは撮影画像と同じ大きさの uint8 で、値は 0 と 255 だけ、物体の画素がある。"""
+        import numpy as np
+
+        height, width = self.image.shape[:2]
+        self.assertGreater(len(self.result.candidates), 0)
+        for candidate in self.result.candidates:
+            self.assertEqual(candidate.mask.shape, (height, width))
+            self.assertEqual(candidate.mask.dtype, np.uint8)
+            self.assertTrue(set(np.unique(candidate.mask).tolist()) <= {0, 255})
+            self.assertGreater(np.count_nonzero(candidate.mask), 0)
+
+    def test_req_003_ac_003_5_contour_is_one_outer_contour_of_mask(self):
+        """REQ-003 (AC-003-5) / DES-003: contour は外側の輪郭1本で、マスクは輪郭1本を塗りつぶした領域と一致する。"""
+        import cv2
+        import numpy as np
+
+        self.assertGreater(len(self.result.candidates), 0)
+        for candidate in self.result.candidates:
+            self.assertEqual(candidate.contour.ndim, 2)
+            self.assertEqual(candidate.contour.shape[1], 2)
+            self.assertGreaterEqual(candidate.contour.shape[0], 3)
+            contours, _ = cv2.findContours(candidate.mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            self.assertEqual(len(contours), 1)
+            filled = np.zeros_like(candidate.mask)
+            cv2.drawContours(filled, [candidate.contour.round().astype(np.int32).reshape(-1, 1, 2)], -1, 255,
+                             thickness=cv2.FILLED)
+            self.assertTrue(np.array_equal(filled, candidate.mask))
+
+    def test_req_003_ac_003_5_cutout_and_bbox_are_made_by_make_cutout(self):
+        """REQ-003 (AC-003-5) / DES-004: cutout と bbox は make_cutout(撮影画像, mask) の結果と一致する。"""
+        import numpy as np
+
+        self.assertGreater(len(self.result.candidates), 0)
+        for candidate in self.result.candidates:
+            cutout, bbox = self.extraction.make_cutout(self.image, candidate.mask)
+            self.assertEqual(candidate.bbox, bbox)
+            self.assertTrue(np.array_equal(candidate.cutout, cutout))
+
+    def test_req_003_ac_003_5_mask_stays_inside_detection_box(self):
+        """REQ-003 (AC-003-5): マスクは対応する検出の箱の中に収まる（誤差2px）。"""
+        detections, _ = self.extractor._yolo_detect(self.image)
+        self.assertEqual(len(detections), len(self.result.candidates))
+        for det, candidate in zip(detections, self.result.candidates):
+            x, y, w, h = det.box
+            bx, by, bw, bh = candidate.bbox
+            self.assertGreaterEqual(bx, x - 2)
+            self.assertGreaterEqual(by, y - 2)
+            self.assertLessEqual(bx + bw, x + w + 2)
+            self.assertLessEqual(by + bh, y + h + 2)
+            self.assertEqual(candidate.score, det.score)
+
+    def test_req_003_ac_003_6_no_yolo_detection_falls_back_to_classic(self):
+        """REQ-003 (AC-003-6): YOLO の検出がない場合は従来手法の結果を返す（合成画像）。"""
+        background, color, drawers = SHAPE_SCENES[0]
+        image = make_scene(background, color, drawers)
+        detections, _ = self.extractor._yolo_detect(image)
+        self.assertEqual(detections, [])
+        result = self.extractor.extract_candidates(image)
+        self.assertEqual(result.method, "classic")
+
+
 if __name__ == "__main__":
     unittest.main()
