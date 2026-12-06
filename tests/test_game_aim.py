@@ -1,6 +1,7 @@
 """M4 game の落下前の操作 AimController（DES-012）のテスト。
 
 T-051: 初期位置・ドラッグ・移動の範囲。
+T-053: キーによる移動。
 座標はすべてゲーム画面座標（1280×720、y は下向き）。
 """
 
@@ -143,6 +144,83 @@ class TestClickDoesNotDrop(AimTestCase):
         self.assertFalse(aim.drag_start(CENTER_X + 100, DROP_Y))
         aim.drag_end()
         self.assertFalse(aim.update(0.1))
+
+
+class TestKeyMove(AimTestCase):
+    """T-053: キーによる移動。"""
+
+    def test_req_006_key_move_moves_by_key_move_px(self):
+        """REQ-006 AC-006-5, AC-006-18: key_move(+1) で x が KEY_MOVE_PX 増え、key_move(-1) で減る。"""
+        aim = self.make_aim()
+        aim.key_move(+1, False)
+        self.assertPose(aim.pose(), CENTER_X + config.KEY_MOVE_PX)
+        aim.key_move(-1, False)
+        aim.key_move(-1, False)
+        self.assertPose(aim.pose(), CENTER_X - config.KEY_MOVE_PX)
+
+    def test_req_006_key_repeat_moves_once_per_event(self):
+        """REQ-006 AC-006-20: is_repeat=True（キーリピート）でも1回分ずつ動く。"""
+        aim = self.make_aim()
+        aim.key_move(+1, False)
+        aim.key_move(+1, True)
+        aim.key_move(+1, True)
+        self.assertPose(aim.pose(), CENTER_X + 3 * config.KEY_MOVE_PX)
+
+    def test_req_006_key_move_starts_from_position_after_drag(self):
+        """REQ-006 AC-006-6: ドラッグで動かした後のキー移動は、移動後の位置を起点にする。"""
+        aim = self.make_aim()
+        self.assertTrue(aim.drag_start(CENTER_X, DROP_Y))
+        aim.drag_move(CENTER_X + 50, DROP_Y)
+        aim.drag_end()
+        aim.key_move(+1, False)
+        self.assertPose(aim.pose(), CENTER_X + 50 + config.KEY_MOVE_PX)
+
+    def test_req_006_drag_starts_from_position_after_key_move(self):
+        """REQ-006 AC-006-6: キーで動かした後のドラッグは、移動後の位置を起点にする。"""
+        aim = self.make_aim()
+        aim.key_move(+1, False)
+        moved_x = CENTER_X + config.KEY_MOVE_PX
+        self.assertTrue(aim.drag_start(moved_x, DROP_Y))
+        aim.drag_move(moved_x + 50, DROP_Y)
+        aim.drag_end()
+        self.assertPose(aim.pose(), moved_x + 50)
+
+    def test_req_006_key_move_is_ignored_while_dragging(self):
+        """REQ-006 AC-006-22: ドラッグ中の key_move（キーリピートを含む）では動かない。"""
+        aim = self.make_aim()
+        self.assertTrue(aim.drag_start(CENTER_X, DROP_Y))
+        aim.key_move(+1, False)
+        aim.key_move(+1, True)
+        aim.key_move(-1, False)
+        self.assertPose(aim.pose(), CENTER_X)
+        # ドラッグ中もカーソルの動きには追従する
+        aim.drag_move(CENTER_X + 30, DROP_Y)
+        self.assertPose(aim.pose(), CENTER_X + 30)
+        # ドラッグを終えればキー移動が効く
+        aim.drag_end()
+        aim.key_move(+1, False)
+        self.assertPose(aim.pose(), CENTER_X + 30 + config.KEY_MOVE_PX)
+
+    def test_req_006_key_move_stops_at_screen_edges(self):
+        """REQ-006 AC-006-8: 端でのキー移動は、オブジェクトの端が x = 1280・0 に接する位置で止まる。"""
+        aim = self.make_aim()
+        presses = int(config.SCREEN_W / config.KEY_MOVE_PX) + 10
+        for _ in range(presses):
+            aim.key_move(+1, True)
+        self.assertPose(aim.pose(), config.SCREEN_W - HALF)
+        for _ in range(presses * 2):
+            aim.key_move(-1, True)
+        self.assertPose(aim.pose(), HALF)
+
+    def test_req_006_key_move_rejects_invalid_direction(self):
+        """REQ-006（DES-012 例外）: direction が −1・+1 以外（0・2）なら ValueError。"""
+        aim = self.make_aim()
+        for direction in (0, 2):
+            for is_repeat in (False, True):
+                with self.subTest(direction=direction, is_repeat=is_repeat):
+                    with self.assertRaises(ValueError):
+                        aim.key_move(direction, is_repeat)
+        self.assertPose(aim.pose(), CENTER_X)
 
 
 if __name__ == "__main__":
