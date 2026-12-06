@@ -1,6 +1,7 @@
 """M2 shape のテスト。T-019: データ型 SizeParams・PieceShape（design.md 3.3、DES-007）。T-021: decimate_contour（DES-005）。
 T-023: polygon_area・max_length（DES-006）。
 T-025: build_piece_shape の基準倍率と面積の制限（DES-007 手順1〜3）。
+T-026: build_piece_shape の長さの制限・優先順位・凹形状・重心（DES-007 手順1, 4, 5）。
 """
 
 import dataclasses
@@ -434,6 +435,167 @@ class TestBuildPieceShapeScaleAndArea(unittest.TestCase):
                 piece = self.build(contour, base_scale=1.0, area_min=1.0, area_max=1.0e6, **WIDE_LENGTH)
                 self.assertEqual(len(piece.vertices), n)
                 self.assert_scaled_translation_of(piece.vertices, contour, piece.scale)
+
+
+
+def polygon_centroid(points):
+    """テスト用: 多角形の面としての重心（design.md D-12）。頂点の座標の平均ではない。"""
+    p = np.asarray(points, dtype=np.float64)
+    x, y = p[:, 0], p[:, 1]
+    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+    cross = x * y1 - x1 * y
+    signed_area = cross.sum() / 2.0
+    cx = ((x + x1) * cross).sum() / (6.0 * signed_area)
+    cy = ((y + y1) * cross).sum() / (6.0 * signed_area)
+    return np.array([cx, cy])
+
+
+def uneven_rect_contour(x, y, w, h, extra):
+    """長方形の下辺にだけ extra 個の点を足した輪郭。頂点の座標の平均が、面としての重心から下にずれる。"""
+    bottom = [(x + w * (i + 1) / (extra + 1), y) for i in range(extra)]
+    return np.array([(x, y), *bottom, (x + w, y), (x + w, y + h), (x, y + h)], dtype=np.float64)
+
+
+# L字形の輪郭（撮影画像の座標）。インデックス 3 の (150, 150) が凹みの頂点
+L_CONTOUR = np.array([(100, 100), (200, 100), (200, 150), (150, 150), (150, 250), (100, 250)], dtype=np.float64)
+
+# 面積の制限がかからない広い範囲（長さの制限だけを確かめるとき）
+WIDE_AREA = {"area_min": 1.0, "area_max": 1.0e9}
+
+
+class TestBuildPieceShapeLengthAndShape(unittest.TestCase):
+    """T-026: ゲーム内形状の生成 2: 長さの制限・優先順位・凹形状・重心（REQ-005 AC-005-7, 005-8, 005-9, 005-3, 005-11 / DES-007 手順1, 4, 5）。"""
+
+    def build(self, contour, **params):
+        module = load_piece_shape()
+        return module.build_piece_shape(make_candidate(contour), module.SizeParams(**params))
+
+    def assert_scaled_translation_of(self, vertices, contour, scale):
+        """vertices が contour × scale を平行移動しただけのもの（順序・頂点数も同じ）であることを確かめる。"""
+        expected = np.asarray(contour, dtype=np.float64) * scale
+        self.assertEqual(vertices.shape, expected.shape)
+        offset = vertices - expected
+        np.testing.assert_allclose(offset, np.broadcast_to(offset[0], offset.shape), atol=1e-6)
+
+    def test_req_005_ac_005_7_length_below_min_is_enlarged_to_min(self):
+        """REQ-005 (AC-005-7): 長さが下限未満なら、長さが下限に等しくなる（誤差1e-6）。"""
+        contour = rect_contour(100, 100, 10, 10)  # 長さ 10√2 ≈ 14.1
+        piece = self.build(contour, base_scale=1.0, **WIDE_AREA, length_min=50.0, length_max=1000.0)
+        self.assertAlmostEqual(piece.length, 50.0, delta=1e-6)
+        self.assertAlmostEqual(pairwise_max_length(piece.vertices), 50.0, delta=1e-6)
+
+    def test_req_005_ac_005_7_length_above_max_is_shrunk_to_max(self):
+        """REQ-005 (AC-005-7): 長さが上限超なら、長さが上限に等しくなる（誤差1e-6）。"""
+        contour = rect_contour(100, 100, 100, 100)  # 長さ 100√2 ≈ 141.4
+        piece = self.build(contour, base_scale=1.0, **WIDE_AREA, length_min=1.0, length_max=100.0)
+        self.assertAlmostEqual(piece.length, 100.0, delta=1e-6)
+        self.assertAlmostEqual(pairwise_max_length(piece.vertices), 100.0, delta=1e-6)
+
+    def test_req_005_ac_005_8_length_limit_wins_over_area_limit(self):
+        """REQ-005 (AC-005-8): 10×200 の長方形で面積を下限まで拡大すると長さが上限を超える場合、長さは上限に等しく、面積は下限未満。"""
+        contour = rect_contour(100, 100, 10, 200)  # 面積 2000、長さ ≈ 200.25
+        # 面積を 8000 にするには 2 倍（長さ ≈ 400.5）が必要だが、長さの上限は 300
+        piece = self.build(contour, base_scale=1.0, area_min=8000.0, area_max=1.0e6, length_min=1.0, length_max=300.0)
+        self.assertAlmostEqual(piece.length, 300.0, delta=1e-6)
+        self.assertLess(piece.area, 8000.0)
+        expected_area = 2000.0 * (300.0 / pairwise_max_length(contour)) ** 2
+        self.assertAlmostEqual(piece.area, expected_area, delta=1e-6)
+
+    def test_req_005_ac_005_8_length_is_always_within_limits(self):
+        """REQ-005 (AC-005-8): どの入力でも length_min ≤ length ≤ length_max。"""
+        rng = np.random.default_rng(0)
+        contours = [
+            rect_contour(100, 100, 10, 200),
+            rect_contour(100, 100, 300, 5),
+            rect_contour(100, 100, 3, 3),
+            L_CONTOUR,
+            uneven_rect_contour(100, 100, 100, 50, 40),
+        ]
+        for _ in range(5):  # 星形のでこぼこした輪郭（乱数は固定）
+            angles = np.sort(rng.uniform(0, 2 * np.pi, 40))
+            radii = rng.uniform(20, 150, 40)
+            contours.append(np.stack([400 + radii * np.cos(angles), 300 + radii * np.sin(angles)], axis=1))
+        param_sets = [
+            dict(base_scale=1.0, area_min=1000.0, area_max=20000.0, length_min=40.0, length_max=200.0),
+            dict(base_scale=0.3, area_min=5000.0, area_max=8000.0, length_min=80.0, length_max=120.0),
+            dict(base_scale=3.0, area_min=100.0, area_max=500.0, length_min=60.0, length_max=90.0),
+            dict(base_scale=1.0, area_min=50000.0, area_max=90000.0, length_min=10.0, length_max=50.0),
+        ]
+        for i, contour in enumerate(contours):
+            for j, params in enumerate(param_sets):
+                with self.subTest(contour=i, params=j):
+                    piece = self.build(contour, **params)
+                    self.assertGreaterEqual(piece.length, params["length_min"] - 1e-6)
+                    self.assertLessEqual(piece.length, params["length_max"] + 1e-6)
+
+    def test_req_005_ac_005_9_concave_vertex_of_l_shape_is_kept(self):
+        """REQ-005 (AC-005-9): L字形の凹みの頂点が残り、凹形状のまま（面積が凸包の面積より小さい）。"""
+        piece = self.build(L_CONTOUR, base_scale=1.0, **WIDE_AREA, length_min=1.0, length_max=1000.0)
+        self.assert_scaled_translation_of(piece.vertices, L_CONTOUR, piece.scale)
+        # 凹みの頂点（インデックス 3）は、隣の2頂点 (200, 150)・(150, 250) を結ぶ線より内側にある
+        offset = piece.vertices[0] - L_CONTOUR[0] * piece.scale
+        np.testing.assert_allclose(piece.vertices[3], L_CONTOUR[3] * piece.scale + offset, atol=1e-6)
+        hull_area = 100 * 150 - 0.5 * 50 * 100  # L字形の凸包（右上の角を斜めに結んだ五角形）
+        self.assertAlmostEqual(piece.area, 100 * 50 + 50 * 100, delta=1e-6)
+        self.assertLess(piece.area, hull_area)
+
+    def test_req_005_dsg_007_area_centroid_is_at_origin(self):
+        """REQ-005 / DES-007 手順5・D-12: 頂点列の面としての重心が原点（誤差1e-6）。点が偏って並ぶ輪郭・L字形でも成り立つ。"""
+        cases = [
+            ("rectangle", rect_contour(100, 100, 100, 50)),
+            ("uneven_rectangle", uneven_rect_contour(100, 100, 100, 50, 40)),
+            ("l_shape", L_CONTOUR),
+        ]
+        for name, contour in cases:
+            with self.subTest(shape=name):
+                piece = self.build(contour, base_scale=1.5, **WIDE_AREA, length_min=1.0, length_max=1000.0)
+                np.testing.assert_allclose(polygon_centroid(piece.vertices), (0.0, 0.0), atol=1e-6)
+
+    def test_req_005_dsg_007_centroid_is_not_the_vertex_mean(self):
+        """REQ-005 / D-12: 点が偏って並ぶ輪郭では、頂点の座標の平均は原点にならない（面としての重心を使っている）。"""
+        contour = uneven_rect_contour(100, 100, 100, 50, 40)
+        piece = self.build(contour, base_scale=1.0, **WIDE_AREA, length_min=1.0, length_max=1000.0)
+        mean = piece.vertices.mean(axis=0)
+        self.assertGreater(np.linalg.norm(mean), 1.0)
+
+    def test_req_005_ac_005_3_different_contours_give_different_vertices(self):
+        """REQ-005 (AC-005-3): 同じ物体を想定した縦横の異なる2つの輪郭から、異なる頂点列ができる。"""
+        params = dict(base_scale=1.0, **WIDE_AREA, length_min=1.0, length_max=1000.0)
+        pairs = [
+            ("100x50_vs_50x100", rect_contour(100, 100, 100, 50), rect_contour(100, 100, 50, 100)),
+            ("square_vs_rectangle", rect_contour(100, 100, 70, 70), rect_contour(100, 100, 100, 50)),
+        ]
+        for name, a, b in pairs:
+            with self.subTest(pair=name):
+                va = self.build(a, **params).vertices
+                vb = self.build(b, **params).vertices
+                self.assertFalse(va.shape == vb.shape and np.allclose(va, vb, atol=1e-6))
+
+    def test_req_005_ac_005_11_1000_points_become_300_vertices(self):
+        """REQ-005 (AC-005-11): 点数1000の輪郭で頂点数が300（⌊k×1000/300⌋ 番目の点 × 倍率の平行移動）。"""
+        contour = dense_rect_contour(200, 150, 100, 100, 1000)
+        params = dict(base_scale=1.0, **WIDE_AREA, length_min=1.0, length_max=1000.0, max_vertices=300)
+        piece = self.build(contour, **params)
+        self.assertEqual(len(piece.vertices), 300)
+        selected = contour[(np.arange(300) * 1000) // 300]
+        self.assert_scaled_translation_of(piece.vertices, selected, piece.scale)
+
+    def test_req_005_dsg_007_cutout_is_scaled_by_final_scale(self):
+        """REQ-005 / DES-007 手順5: cutout の大きさが、元の切り抜き画像 × 最終倍率（誤差1px）で、BGRA。"""
+        contour = rect_contour(100, 100, 80, 40)  # 元の切り抜き画像は 80×40
+        cases = [
+            ("base_scale", dict(base_scale=1.5, **WIDE_AREA, length_min=1.0, length_max=1000.0)),
+            ("area_min", dict(base_scale=1.0, area_min=12800.0, area_max=1.0e6, length_min=1.0, length_max=1000.0)),
+            ("length_max", dict(base_scale=1.0, **WIDE_AREA, length_min=1.0, length_max=30.0)),
+        ]
+        for name, params in cases:
+            with self.subTest(case=name):
+                piece = self.build(contour, **params)
+                h, w = piece.cutout.shape[:2]
+                self.assertLessEqual(abs(w - 80 * piece.scale), 1.0)
+                self.assertLessEqual(abs(h - 40 * piece.scale), 1.0)
+                self.assertEqual(piece.cutout.shape[2], 4)
+                self.assertEqual(piece.cutout.dtype, np.uint8)
 
 
 if __name__ == "__main__":
