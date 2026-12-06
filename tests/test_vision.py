@@ -772,5 +772,110 @@ class TestCameraFailure(unittest.TestCase):
         self.assertIs(camera.is_opened(), False)
 
 
+
+class FakeVideoCapture:
+    """cv2.VideoCapture の偽物（T-018）。opened と frame で成功・失敗を切り替える。"""
+
+    def __init__(self, opened=True, frame=None, raise_on_read=False):
+        self.opened = opened
+        self.frame = frame
+        self.raise_on_read = raise_on_read
+        self.released = False
+
+    def isOpened(self):
+        return self.opened and not self.released
+
+    def read(self):
+        if self.raise_on_read:
+            import cv2
+
+            raise cv2.error("fake read error")
+        if self.frame is None:
+            return False, None
+        return True, self.frame.copy()
+
+    def release(self):
+        self.released = True
+
+
+class TestCameraWithFakeCapture(unittest.TestCase):
+    """T-018: Camera の成功時の動作を、偽物の VideoCapture で確かめる（REQ-002 AC-002-1, AC-002-4, AC-002-7 / DES-001）。
+
+    実際の内蔵カメラでの確認は手動で行う（T-018 の完了条件）。
+    """
+
+    def make_camera(self, *captures):
+        """Camera を作り、cv2.VideoCapture を captures の順に返す偽物へ差し替える。"""
+        from unittest import mock
+
+        camera_module = load_camera()
+        made = list(captures)
+        patcher = mock.patch.object(camera_module.cv2, "VideoCapture", side_effect=lambda *a, **k: made.pop(0))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return camera_module.Camera(0)
+
+    def frame(self):
+        import numpy as np
+
+        return np.full((480, 640, 3), 128, dtype=np.uint8)
+
+    def test_req_002_ac_002_1_open_returns_true_and_read_returns_bgr_frame(self):
+        """REQ-002 (AC-002-1): open() が True を返し、read() が BGR uint8 (H, W, 3) を返す。"""
+        import numpy as np
+
+        camera = self.make_camera(FakeVideoCapture(frame=self.frame()))
+        self.assertIs(camera.open(), True)
+        self.assertIs(camera.is_opened(), True)
+        frame = camera.read()
+        self.assertIsInstance(frame, np.ndarray)
+        self.assertEqual(frame.shape, (480, 640, 3))
+        self.assertEqual(frame.dtype, np.uint8)
+        camera.close()
+
+    def test_req_002_ac_002_7_close_releases_capture(self):
+        """REQ-002 (AC-002-7) / DES-001: close() で VideoCapture を解放し、is_opened() が False、read() が None。"""
+        capture = FakeVideoCapture(frame=self.frame())
+        camera = self.make_camera(capture)
+        camera.open()
+        camera.close()
+        self.assertTrue(capture.released)
+        self.assertIs(camera.is_opened(), False)
+        self.assertIsNone(camera.read())
+
+    def test_req_002_ac_002_4_read_failure_returns_none(self):
+        """REQ-002 (AC-002-4): 起動後にフレームを取得できなければ read() が None を返す。"""
+        camera = self.make_camera(FakeVideoCapture(frame=None))
+        self.assertIs(camera.open(), True)
+        self.assertIsNone(camera.read())
+        camera.close()
+
+    def test_req_002_ac_002_4_read_error_does_not_raise(self):
+        """REQ-002 (AC-002-4) / DES-001: read() 中に cv2.error が起きても例外を出さずに None を返す。"""
+        camera = self.make_camera(FakeVideoCapture(frame=self.frame(), raise_on_read=True))
+        camera.open()
+        self.assertIsNone(camera.read())
+        camera.close()
+
+    def test_req_002_ac_002_7_retry_after_failure_opens_camera(self):
+        """REQ-002 (AC-002-7): 1回目の open() が失敗しても、再試行の open() で起動できる。失敗した方は解放する。"""
+        failed = FakeVideoCapture(opened=False)
+        camera = self.make_camera(failed, FakeVideoCapture(frame=self.frame()))
+        self.assertIs(camera.open(), False)
+        self.assertTrue(failed.released)
+        self.assertIs(camera.open(), True)
+        self.assertIsNotNone(camera.read())
+        camera.close()
+
+    def test_req_002_ac_002_7_open_when_already_opened_keeps_camera(self):
+        """REQ-002 (AC-002-7) / DES-001: 起動中に open() を呼んでも True を返し、カメラを作り直さない。"""
+        capture = FakeVideoCapture(frame=self.frame())
+        camera = self.make_camera(capture)  # 2つ目の偽物はない（作り直すと IndexError）
+        self.assertIs(camera.open(), True)
+        self.assertIs(camera.open(), True)
+        self.assertFalse(capture.released)
+        camera.close()
+
+
 if __name__ == "__main__":
     unittest.main()
