@@ -2,6 +2,7 @@
 
 - T-030: データ型 Pose・PhysicsConfig
 - T-032: 重力・土台・床・オブジェクトの追加（PhysicsWorld）
+- T-034: 凹形状の衝突・押されたオブジェクトの移動・質量と材質
 """
 
 import importlib
@@ -198,6 +199,392 @@ class TestPhysicsWorldBasic(unittest.TestCase):
             self.assertAlmostEqual(pose_a.x, pose_b.x, places=9)
             self.assertAlmostEqual(pose_a.y, pose_b.y, places=9)
             self.assertAlmostEqual(pose_a.angle_deg, pose_b.angle_deg, places=9)
+
+
+# ---- T-034 のテスト用の補助 ----
+
+OVERLAP_TOL_PX2 = 1.0  # 重なり面積の許容値（px²、AC-007-2）
+MOVED_MIN_PX = 2.0  # 「押されて位置が変わった」とみなす移動量の下限（px、AC-007-3）
+INSIDE_TOL_PX = 1.0  # 凸包の内側の判定の許容誤差（px、AC-005-9）
+
+
+def polygon_centroid(vertices):
+    """多角形（凹形状も可）の面積重心を返す。"""
+    v = np.asarray(vertices, dtype=np.float64)
+    x, y = v[:, 0], v[:, 1]
+    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+    cross = x * y1 - x1 * y
+    area = cross.sum() / 2
+    cx = ((x + x1) * cross).sum() / (6 * area)
+    cy = ((y + y1) * cross).sum() / (6 * area)
+    return np.array([cx, cy])
+
+
+def centered_vertices(vertices):
+    """頂点列を重心が原点になるよう平行移動する（PieceShape.vertices の約束、3.3）。"""
+    v = np.asarray(vertices, dtype=np.float64)
+    return v - polygon_centroid(v)
+
+
+def signed_area(vertices):
+    v = np.asarray(vertices, dtype=np.float64)
+    x, y = v[:, 0], v[:, 1]
+    return float((x * np.roll(y, -1) - np.roll(x, -1) * y).sum() / 2)
+
+
+def to_world(local_vertices, pose):
+    """形状の頂点（重心原点）を Pose でワールド座標へ移す（角度は右回り正、3.2）。"""
+    a = np.radians(pose.angle_deg)
+    c, s = np.cos(a), np.sin(a)
+    rot = np.array([[c, -s], [s, c]])
+    return np.asarray(local_vertices, dtype=np.float64) @ rot.T + [pose.x, pose.y]
+
+
+def to_local(world_point, pose):
+    """ワールド座標の点を、Pose の物体の重心原点の座標へ移す（to_world の逆）。"""
+    a = np.radians(pose.angle_deg)
+    c, s = np.cos(a), np.sin(a)
+    rot = np.array([[c, -s], [s, c]])
+    return (np.asarray(world_point, dtype=np.float64) - [pose.x, pose.y]) @ rot
+
+
+def convex_overlap_area(poly_a, poly_b):
+    """凸多角形どうしの重なり面積（Sutherland–Hodgman で切り抜く）。"""
+    clip = np.asarray(poly_b, dtype=np.float64)
+    if signed_area(clip) < 0:
+        clip = clip[::-1]  # 反時計回り（数学的な正の向き）にそろえる
+    output = [tuple(p) for p in np.asarray(poly_a, dtype=np.float64)]
+    n = len(clip)
+    for i in range(n):
+        if not output:
+            break
+        ax, ay = clip[i]
+        bx, by = clip[(i + 1) % n]
+
+        def inside(p):
+            return (bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax) >= 0
+
+        def intersect(p, q):
+            # 直線 ab と線分 pq の交点
+            dx, dy = q[0] - p[0], q[1] - p[1]
+            ex, ey = bx - ax, by - ay
+            denom = ex * dy - ey * dx
+            t = (ex * (ay - p[1]) - ey * (ax - p[0])) / denom
+            return (p[0] + t * dx, p[1] + t * dy)
+
+        inp = output
+        output = []
+        for j in range(len(inp)):
+            cur, prev = inp[j], inp[j - 1]
+            if inside(cur):
+                if not inside(prev):
+                    output.append(intersect(prev, cur))
+                output.append(cur)
+            elif inside(prev):
+                output.append(intersect(prev, cur))
+    if len(output) < 3:
+        return 0.0
+    return abs(signed_area(output))
+
+
+def point_in_polygon(point, polygon):
+    """点が多角形（凹形状も可）の内部にあるか（レイキャスト法）。"""
+    px, py = point
+    v = np.asarray(polygon, dtype=np.float64)
+    inside = False
+    n = len(v)
+    for i in range(n):
+        x1, y1 = v[i]
+        x2, y2 = v[(i + 1) % n]
+        if (y1 > py) != (y2 > py):
+            x_cross = x1 + (py - y1) * (x2 - x1) / (y2 - y1)
+            if px < x_cross:
+                inside = not inside
+    return inside
+
+
+def convex_hull(points):
+    """凸包の頂点列（Andrew の単調鎖法）。"""
+    pts = sorted(map(tuple, np.asarray(points, dtype=np.float64)))
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return np.array(lower[:-1] + upper[:-1])
+
+
+def distance_inside_convex(point, hull):
+    """点から凸多角形の各辺までの符号付き距離の最小値（正なら内側）。"""
+    h = np.asarray(hull, dtype=np.float64)
+    if signed_area(h) < 0:
+        h = h[::-1]
+    best = np.inf
+    for i in range(len(h)):
+        a, b = h[i], h[(i + 1) % len(h)]
+        edge = b - a
+        d = (edge[0] * (point[1] - a[1]) - edge[1] * (point[0] - a[0])) / np.hypot(*edge)
+        best = min(best, d)
+    return best
+
+
+def rect_vertices(width, height):
+    """幅 width・高さ height・重心が原点の長方形の頂点列。"""
+    hw, hh = width / 2, height / 2
+    return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]
+
+
+# U字形（上が開いた形。y 下向き）: 外形 120×80、壁の厚さ 20、底の厚さ 20、凹み 80×60
+U_WIDTH = 120.0
+U_HEIGHT = 80.0
+U_WALL = 20.0
+U_BOTTOM = 20.0
+U_RAW = [
+    [0.0, 0.0], [U_WALL, 0.0], [U_WALL, U_HEIGHT - U_BOTTOM],
+    [U_WIDTH - U_WALL, U_HEIGHT - U_BOTTOM], [U_WIDTH - U_WALL, 0.0],
+    [U_WIDTH, 0.0], [U_WIDTH, U_HEIGHT], [0.0, U_HEIGHT],
+]
+SMALL_SIDE = 30.0  # 凹みに落とす小さな正方形の一辺（凹みの幅 80 より小さい）
+
+MASS_PER_AREA_TOL = 1e-6  # 質量÷面積の許容誤差（AC-007-4）
+MATERIAL_TOL = 1e-9  # 摩擦係数・反発係数の比較の許容誤差（AC-007-5）
+POSITION_MATCH_TOL = 1e-6  # 内部の物体と poses() の ID を位置で対応づけるときの許容誤差（px）
+
+
+def inspect_physics_internals(world):
+    """PhysicsWorld の内部の pymunk オブジェクトを読み出す（T-034 (4)(5)、案B）。
+
+    DES-009 の公開インタフェースには質量・摩擦係数・反発係数を読み出す方法がないため、
+    テストで内部（pymunk の空間）を参照するのはこの関数1か所だけにする。
+    内部の実装が変わったときは、この関数だけを直す。
+
+    戻り値:
+      pieces: 動く物体ごとの dict のリスト
+        - position: (x, y) 重心のワールド座標（poses() と対応づけるため）
+        - mass: 質量
+        - materials: 物体が持つ全衝突形状の (摩擦係数, 反発係数) のリスト
+      static_shapes: 静的な衝突形状（土台・床）ごとの dict のリスト
+        - bbox: (x_min, y_min, x_max, y_max) ワールド座標
+        - material: (摩擦係数, 反発係数)
+    """
+    import pymunk
+
+    space = world._space
+    pieces = []
+    for body in space.bodies:
+        if body.body_type != pymunk.Body.DYNAMIC:
+            continue
+        pieces.append(
+            {
+                "position": (float(body.position.x), float(body.position.y)),
+                "mass": float(body.mass),
+                "materials": [
+                    (float(s.friction), float(s.elasticity)) for s in body.shapes
+                ],
+            }
+        )
+    static_shapes = []
+    for shape in space.shapes:
+        if shape.body.body_type != pymunk.Body.STATIC:
+            continue
+        bb = shape.cache_bb()  # pymunk の bottom/top は y の小さい側/大きい側
+        static_shapes.append(
+            {
+                "bbox": (float(bb.left), float(bb.bottom), float(bb.right), float(bb.top)),
+                "material": (float(shape.friction), float(shape.elasticity)),
+            }
+        )
+    return {"pieces": pieces, "static_shapes": static_shapes}
+
+
+class TestPhysicsWorldCollision(unittest.TestCase):
+    """T-034: 凹形状の衝突・押されたオブジェクトの移動（DES-009）。"""
+
+    def setUp(self):
+        self.world_mod = load_world()
+        self.config = self.world_mod.PhysicsConfig()
+        self.world = self.world_mod.PhysicsWorld(self.config)
+
+    def add(self, vertices, x, y, angle_deg=0.0):
+        return self.world.add_piece(
+            make_polygon_shape(vertices), self.world_mod.Pose(x, y, angle_deg)
+        )
+
+    # (1) AC-005-9
+    def test_req_005_small_square_rests_inside_u_shape_concavity(self):
+        """REQ-005 AC-005-9: 土台上の U字形の凹みの真上から小さな正方形を落とすと、
+        凹みの中（凸包の内側かつ U字形の外側）で止まる（凹みを埋めない）。"""
+        u_local = centered_vertices(U_RAW)
+        u_centroid_from_top = polygon_centroid(U_RAW)[1]
+        # U字形の下端が土台の上面（y 550）のわずか上になるように置く
+        u_id = self.add(u_local, 640.0, 550.0 - 1.0 - (U_HEIGHT - u_centroid_from_top))
+        self.world.step(SETTLE_SECONDS)
+        u_pose = self.world.poses()[u_id]
+
+        # 凹みの中心の真上（U字形の上端より 60px 上）から正方形を落とす
+        notch_center_local = np.array([U_WIDTH / 2, (U_HEIGHT - U_BOTTOM) / 2]) - polygon_centroid(U_RAW)
+        drop_x = to_world([notch_center_local], u_pose)[0][0]
+        u_top_y = to_world(u_local, u_pose)[:, 1].min()
+        sq_id = self.add(rect_vertices(SMALL_SIDE, SMALL_SIDE), drop_x, u_top_y - 60.0)
+        self.world.step(SETTLE_SECONDS)
+
+        poses = self.world.poses()
+        u_pose, sq_pose = poses[u_id], poses[sq_id]
+        hull = convex_hull(u_local)
+        sq_world = to_world(rect_vertices(SMALL_SIDE, SMALL_SIDE), sq_pose)
+        sq_center_local = to_local([sq_pose.x, sq_pose.y], u_pose)
+        # 正方形の全頂点が U字形の凸包の内側にある
+        for corner in sq_world:
+            self.assertGreaterEqual(
+                distance_inside_convex(to_local(corner, u_pose), hull), -INSIDE_TOL_PX
+            )
+        # 正方形の重心は U字形の外側（凹みの空間）にある
+        self.assertFalse(point_in_polygon(sq_center_local, u_local))
+
+    # (2) AC-007-2
+    def test_req_007_stacked_pieces_do_not_overlap_after_settling(self):
+        """REQ-007 AC-007-2: 2つのオブジェクトを重ねて落としても、静止後に重なり面積が 1px² 未満。"""
+        square = rect_vertices(SQUARE_SIDE, SQUARE_SIDE)
+        plank = rect_vertices(120.0, 30.0)
+        bottom_id = self.add(plank, 640.0, 550.0 - 15.0 - 1.0)
+        self.world.step(1.0)
+        # 横に 10px ずらし、下のオブジェクトの真上から落とす
+        top_id = self.add(square, 650.0, 400.0)
+        self.world.step(SETTLE_SECONDS)
+
+        poses = self.world.poses()
+        bottom_world = to_world(plank, poses[bottom_id])
+        top_world = to_world(square, poses[top_id])
+        # 上のオブジェクトが下のオブジェクトの上に載っている（床・土台に直接落ちていない）
+        self.assertLess(poses[top_id].y, poses[bottom_id].y)
+        self.assertLess(convex_overlap_area(bottom_world, top_world), OVERLAP_TOL_PX2)
+
+    # (3) AC-007-3
+    def test_req_007_stacked_piece_moves_when_hit_from_side(self):
+        """REQ-007 AC-007-3: 積まれたオブジェクトに横から別のオブジェクト（倒れる板）を
+        ぶつけると、積まれたオブジェクトの位置が変わる。"""
+        square = rect_vertices(SQUARE_SIDE, SQUARE_SIDE)
+        self.add(square, 640.0, 550.0 - HALF - 1.0)
+        self.world.step(1.0)
+        top_id = self.add(square, 640.0, 550.0 - SQUARE_SIDE - HALF - 1.0)
+        self.world.step(2.0)
+        before = self.world.poses()[top_id]
+        # 積まれた状態で止まっている（ぶつける前は動かない）
+        self.world.step(0.5)
+        still = self.world.poses()[top_id]
+        self.assertLessEqual(abs(still.x - before.x), STILL_TOL_PX)
+
+        # 積まれたオブジェクトの右に、左へ 25 度傾けた板（30×300）を立てる。
+        # 板は倒れて、上の正方形の右側面に当たる
+        plank_w, plank_h, lean_deg = 30.0, 300.0, -25.0
+        plank_x = 640.0 + HALF + 120.0 + plank_w / 2
+        plank_y = 550.0 - (plank_h / 2) * np.cos(np.radians(lean_deg)) - 12.0
+        self.add(rect_vertices(plank_w, plank_h), plank_x, plank_y, lean_deg)
+        self.world.step(SETTLE_SECONDS)
+
+        after = self.world.poses()[top_id]
+        moved = np.hypot(after.x - still.x, after.y - still.y)
+        self.assertGreaterEqual(moved, MOVED_MIN_PX)
+
+
+class TestPhysicsWorldMassAndMaterial(unittest.TestCase):
+    """T-034 (4)(5): 質量と材質（DES-009、REQ-007 AC-007-4, AC-007-5）。
+
+    内部の確認は inspect_physics_internals だけで行う（案B）。
+    凹形状（U字形）を含め、凸多角形に分解した後の全衝突形状を確認する。
+    """
+
+    # 空中の離れた位置に置く（step しないので動かない）
+    SHAPES = {
+        "square": (rect_vertices(SQUARE_SIDE, SQUARE_SIDE), 300.0, 100.0),
+        "rect": (rect_vertices(120.0, 30.0), 640.0, 100.0),
+        "u_shape": (centered_vertices(U_RAW), 1000.0, 100.0),
+    }
+
+    def setUp(self):
+        self.world_mod = load_world()
+        self.config = self.world_mod.PhysicsConfig()
+        self.world = self.world_mod.PhysicsWorld(self.config)
+        self.ids = {}
+        for name, (vertices, x, y) in self.SHAPES.items():
+            self.ids[name] = self.world.add_piece(
+                make_polygon_shape(vertices), self.world_mod.Pose(x, y, 0.0)
+            )
+        self.internals = inspect_physics_internals(self.world)
+
+    def piece_internal(self, piece_id):
+        """poses() の位置と一致する内部の物体を1つ返す。"""
+        pose = self.world.poses()[piece_id]
+        matches = [
+            p
+            for p in self.internals["pieces"]
+            if abs(p["position"][0] - pose.x) <= POSITION_MATCH_TOL
+            and abs(p["position"][1] - pose.y) <= POSITION_MATCH_TOL
+        ]
+        self.assertEqual(len(matches), 1, f"ID {piece_id} に対応する内部の物体が1つではない")
+        return matches[0]
+
+    def base_shapes(self):
+        """bbox が base_rect と一致する静的形状（土台）を返す。"""
+        x, top, width, height = self.config.base_rect
+        expected = (x, top, x + width, top + height)
+        found = [
+            s
+            for s in self.internals["static_shapes"]
+            if all(abs(a - b) <= POSITION_MATCH_TOL for a, b in zip(s["bbox"], expected))
+        ]
+        self.assertGreaterEqual(len(found), 1, "土台の衝突形状が見つからない")
+        return found
+
+    # (4) AC-007-4
+    def test_req_007_mass_divided_by_area_is_density_1_0(self):
+        """REQ-007 AC-007-4: 各オブジェクト（凹形状を含む）の質量÷面積が 1.0（誤差1e-6）。"""
+        for name, (vertices, _, _) in self.SHAPES.items():
+            with self.subTest(shape=name):
+                area = abs(signed_area(vertices))
+                mass = self.piece_internal(self.ids[name])["mass"]
+                self.assertAlmostEqual(mass / area, 1.0, delta=MASS_PER_AREA_TOL)
+
+    def test_req_007_mass_divided_by_area_is_equal_for_any_two_pieces(self):
+        """REQ-007 AC-007-4: 任意の2つのオブジェクトで質量÷面積が等しい（誤差1e-6）。"""
+        ratios = {
+            name: self.piece_internal(self.ids[name])["mass"] / abs(signed_area(vertices))
+            for name, (vertices, _, _) in self.SHAPES.items()
+        }
+        names = list(ratios)
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                with self.subTest(pair=(names[i], names[j])):
+                    self.assertAlmostEqual(
+                        ratios[names[i]], ratios[names[j]], delta=MASS_PER_AREA_TOL
+                    )
+
+    # (5) AC-007-5
+    def test_req_007_all_piece_shapes_have_friction_0_7_and_elasticity_0_1(self):
+        """REQ-007 AC-007-5: 全オブジェクトの全衝突形状の摩擦係数が 0.7、反発係数が 0.1。"""
+        for name in self.SHAPES:
+            materials = self.piece_internal(self.ids[name])["materials"]
+            self.assertGreaterEqual(len(materials), 1)
+            for k, (friction, elasticity) in enumerate(materials):
+                with self.subTest(shape=name, part=k):
+                    self.assertAlmostEqual(friction, 0.7, delta=MATERIAL_TOL)
+                    self.assertAlmostEqual(elasticity, 0.1, delta=MATERIAL_TOL)
+
+    def test_req_007_base_has_friction_0_7_and_elasticity_0_1(self):
+        """REQ-007 AC-007-5: 土台の摩擦係数が 0.7、反発係数が 0.1。"""
+        for k, shape in enumerate(self.base_shapes()):
+            friction, elasticity = shape["material"]
+            with self.subTest(part=k):
+                self.assertAlmostEqual(friction, 0.7, delta=MATERIAL_TOL)
+                self.assertAlmostEqual(elasticity, 0.1, delta=MATERIAL_TOL)
 
 
 if __name__ == "__main__":
