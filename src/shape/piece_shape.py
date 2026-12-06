@@ -170,3 +170,13 @@ def build_piece_shape(candidate: "Candidate", params: SizeParams) -> PieceShape:
         cutout=cutout,
         centroid_in_cutout=centroid_in_cutout,
     )
+
+
+def make_thumbnail(shape: PieceShape) -> np.ndarray:
+    """選択画面のサムネイル（BGRA）を返す（DES-008、AC-004-1, AC-004-5）。
+
+    shape.cutout はすでにゲーム内と同じ倍率（scale）で拡大・縮小されているため、そのまま（コピーで）返す。
+    これにより、サムネイルはゲーム内と同じ縮尺（px と同じピクセル数）になり、候補どうしの大きさの比が
+    ゲーム内オブジェクトの大きさの比と一致する。表示倍率（ウィンドウの拡大・縮小）は M5 が全体に一律に掛ける。
+    """
+    return shape.cutout.copy()
