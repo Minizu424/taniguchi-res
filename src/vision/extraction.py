@@ -2,8 +2,8 @@
 
 T-005 で Candidate と ExtractionResult を、T-007 で normalize_capture を、
 T-009 で make_cutout を、T-011 で Extractor のモデル読み込みと ModelLoadError を、
-T-013 で従来手法による抽出を、T-015 で YOLO の推論（前処理と検出結果の読み出し）を定義した。
-YOLO のマスクの復元と Candidate の作成は T-016 で実装する。
+T-013 で従来手法による抽出を、T-015 で YOLO の推論（前処理と検出結果の読み出し）を、
+T-016 で YOLO のマスクの復元と Candidate の作成を定義した。
 """
 
 import logging
@@ -33,6 +33,8 @@ YOLO_NUM_CLASSES = 80
 YOLO_NUM_COEFFS = 32
 # YOLO: 重複した検出を除く NMS の IoU の閾値。仕様に定めがないため ultralytics の既定値 0.7 とした
 YOLO_NMS_IOU = 0.7
+# YOLO: マスクの確率をこの値で2値化する（ultralytics と同じ 0.5）
+YOLO_MASK_THRESHOLD = 0.5
 
 
 @dataclass
@@ -234,8 +236,61 @@ class Extractor:
         return detections, protos
 
     def _extract_yolo(self, image: np.ndarray) -> list[Candidate]:
-        """YOLO による抽出。T-016 で実装するまでは常に「検出なし」とする（T-013 の完了条件）。"""
-        return []
+        """YOLO による抽出（AC-003-5、T-016）。検出ごとにマスクを復元し、Candidate を作る。
+
+        マスクから外側の輪郭を取り出せない検出（空のマスク、3点未満の輪郭）は候補にしない。
+        """
+        detections, protos = self._yolo_detect(image)
+        candidates = []
+        for det in detections:
+            candidate = self._yolo_candidate(image, det, protos)
+            if candidate is not None:
+                candidates.append(candidate)
+        return candidates
+
+    def _yolo_candidate(self, image: np.ndarray, det: YoloDetection, protos: np.ndarray) -> Candidate | None:
+        """検出1つのマスクを撮影画像の大きさに戻し、外側の輪郭1本と切り抜き画像を持つ Candidate を作る。"""
+        height, width = image.shape[:2]
+        params = _letterbox_params(height, width)
+
+        # マスク係数 × プロトタイプ → シグモイド（160×160、モデルの入力座標の 1/4）
+        n, ph, pw = protos.shape
+        logits = (det.coeffs @ protos.reshape(n, -1)).reshape(ph, pw)
+        prob = 1.0 / (1.0 + np.exp(-logits))
+
+        # 入力座標 (640×640) に拡大し、レターボックスの余白を除いて撮影画像の大きさに戻す
+        prob = cv2.resize(prob, (YOLO_INPUT_SIZE, YOLO_INPUT_SIZE), interpolation=cv2.INTER_LINEAR)
+        new_w, new_h = round(width * params.scale), round(height * params.scale)
+        prob = prob[params.pad_y:params.pad_y + new_h, params.pad_x:params.pad_x + new_w]
+        prob = cv2.resize(prob, (width, height), interpolation=cv2.INTER_LINEAR)
+        binary = np.where(prob > YOLO_MASK_THRESHOLD, 255, 0).astype(np.uint8)
+
+        # 検出の箱の外を除く（ultralytics と同じ）
+        x, y, w, h = det.box
+        x1, y1 = max(0, int(np.floor(x))), max(0, int(np.floor(y)))
+        x2, y2 = min(width, int(np.ceil(x + w))), min(height, int(np.ceil(y + h)))
+        boxed = np.zeros_like(binary)
+        boxed[y1:y2, x1:x2] = binary[y1:y2, x1:x2]
+
+        # 外側の輪郭のうち最も大きいもの1本を使い、マスクはその輪郭を塗りつぶした領域にする
+        contours, _ = cv2.findContours(boxed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return None
+        contour = max(contours, key=cv2.contourArea)
+        points = contour.reshape(-1, 2)
+        if len(points) < 3:
+            return None
+        mask = np.zeros((height, width), dtype=np.uint8)
+        cv2.drawContours(mask, [contour], -1, 255, thickness=cv2.FILLED)
+        cutout, bbox = make_cutout(image, mask)
+        return Candidate(
+            mask=mask,
+            contour=points.astype(np.float64),
+            cutout=cutout,
+            bbox=bbox,
+            source="yolo",
+            score=det.score,
+        )
 
     def _extract_classic(self, image: np.ndarray) -> list[Candidate]:
         """従来手法: 外周から背景色を推定し、色の差で2値化し、外側の輪郭ごとに候補を作る（AC-003-6）。"""
