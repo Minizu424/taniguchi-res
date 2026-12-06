@@ -564,5 +564,61 @@ class TestYoloExtraction(unittest.TestCase):
                 self.assertIsInstance(result, extraction.ExtractionResult)
 
 
+
+class TestYoloInference(unittest.TestCase):
+    """T-015: YOLO の推論（入力の前処理と検出結果の読み出し）（REQ-003 AC-003-5 / DES-003）。
+
+    内部関数 Extractor._yolo_detect(image) が、信頼度 score_min 以上の検出の一覧
+    （箱・信頼度・マスク係数）と、マスクのプロトタイプを返すことを確かめる。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        extraction = load_extraction()
+        cls.extractor = extraction.Extractor(MODEL_PATH)
+        cls.image = read_normalized("in_01.jpg")
+        cls.detections, cls.protos = cls.extractor._yolo_detect(cls.image)
+
+    def test_req_003_ac_003_5_in_class_image_gives_one_or_more_detections(self):
+        """REQ-003 (AC-003-5): クラス内の画像1枚（in_01.jpg）で検出が1つ以上得られる。"""
+        self.assertGreaterEqual(len(self.detections), 1)
+
+    def test_req_003_ac_003_5_detection_scores_are_0_5_or_more(self):
+        """REQ-003 (AC-003-5): 検出の信頼度はすべて 0.5 以上で 1.0 以下。"""
+        self.assertGreater(len(self.detections), 0)
+        for det in self.detections:
+            self.assertGreaterEqual(det.score, 0.5)
+            self.assertLessEqual(det.score, 1.0)
+
+    def test_req_003_ac_003_5_detection_has_box_in_image_coordinates(self):
+        """REQ-003 (AC-003-5): 箱 (x, y, w, h) は撮影画像の座標で、幅・高さが正で画像の中に収まる。"""
+        height, width = self.image.shape[:2]
+        self.assertGreater(len(self.detections), 0)
+        for det in self.detections:
+            x, y, w, h = det.box
+            self.assertGreater(w, 0)
+            self.assertGreater(h, 0)
+            self.assertGreaterEqual(x, 0)
+            self.assertGreaterEqual(y, 0)
+            self.assertLessEqual(x + w, width)
+            self.assertLessEqual(y + h, height)
+
+    def test_req_003_ac_003_5_detection_has_32_mask_coefficients(self):
+        """REQ-003 (AC-003-5): 各検出がマスク係数32個を持ち、プロトタイプは (32, 160, 160)。"""
+        self.assertEqual(self.protos.shape, (32, 160, 160))
+        self.assertGreater(len(self.detections), 0)
+        for det in self.detections:
+            self.assertEqual(det.coeffs.shape, (32,))
+
+    def test_req_003_ac_003_5_score_min_is_used(self):
+        """REQ-003 (AC-003-5): score_min を上げると、その値以上の検出だけになる（数は増えない）。"""
+        extraction = load_extraction()
+        strict = extraction.Extractor(MODEL_PATH, score_min=0.9)
+        detections, _ = strict._yolo_detect(self.image)
+        self.assertLessEqual(len(detections), len(self.detections))
+        for det in detections:
+            self.assertGreaterEqual(det.score, 0.9)
+
+
 if __name__ == "__main__":
     unittest.main()
