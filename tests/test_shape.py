@@ -1,4 +1,6 @@
-"""M2 shape のテスト。T-019: データ型 SizeParams・PieceShape（design.md 3.3、DES-007）。T-021: decimate_contour（DES-005）。"""
+"""M2 shape のテスト。T-019: データ型 SizeParams・PieceShape（design.md 3.3、DES-007）。T-021: decimate_contour（DES-005）。
+T-023: polygon_area・max_length（DES-006）。
+"""
 
 import dataclasses
 import importlib
@@ -199,6 +201,94 @@ class TestDecimateContour(unittest.TestCase):
             with self.subTest(n=n):
                 with self.assertRaises(ValueError):
                     self.decimate(make_points(n))
+
+
+
+# 手計算できる図形: (名前, 頂点列（反時計回り、y 上向きとして）, 面積, 長さ)
+SQUARE = [(0, 0), (10, 0), (10, 10), (0, 10)]  # 一辺10: 面積 100、長さ 10√2（対角線）
+RECTANGLE = [(0, 0), (30, 0), (30, 40), (0, 40)]  # 30×40: 面積 1200、長さ 50（対角線）
+# L字形（凹形状）: 20×10 + 10×20 = 400。長さは (20, 0)〜(0, 30) の √(20² + 30²) = √1300
+L_SHAPE = [(0, 0), (20, 0), (20, 10), (10, 10), (10, 30), (0, 30)]
+AREA_LENGTH_CASES = [
+    ("square", SQUARE, 100.0, 10.0 * np.sqrt(2.0)),
+    ("rectangle", RECTANGLE, 1200.0, 50.0),
+    ("l_shape", L_SHAPE, 400.0, np.sqrt(1300.0)),
+]
+
+
+def rotate(points, degrees, center=(0.0, 0.0)):
+    """点列を center のまわりに degrees 度回転する。"""
+    theta = np.deg2rad(degrees)
+    rot = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
+    c = np.asarray(center, dtype=np.float64)
+    return (np.asarray(points, dtype=np.float64) - c) @ rot.T + c
+
+
+class TestPolygonArea(unittest.TestCase):
+    """T-023: 面積 polygon_area（REQ-005 AC-005-6, AC-005-10 / DES-006）。"""
+
+    def area(self, points):
+        return load_piece_shape().polygon_area(np.asarray(points, dtype=np.float64))
+
+    def test_req_005_ac_005_6_area_of_hand_computable_shapes(self):
+        """REQ-005 (AC-005-6, AC-005-10): 正方形・長方形・L字形（凹形状）の面積（px²）が手計算と一致する（誤差1e-6）。"""
+        for name, points, area, _ in AREA_LENGTH_CASES:
+            with self.subTest(shape=name):
+                self.assertAlmostEqual(self.area(points), area, delta=1e-6)
+
+    def test_req_005_ac_005_6_area_does_not_depend_on_orientation(self):
+        """REQ-005 (AC-005-6): 頂点の向き（時計回り・反時計回り）で面積が変わらず、正の値になる。"""
+        for name, points, area, _ in AREA_LENGTH_CASES:
+            with self.subTest(shape=name):
+                ccw = self.area(points)
+                cw = self.area(points[::-1])
+                self.assertGreater(cw, 0)
+                self.assertAlmostEqual(cw, ccw, delta=1e-6)
+                self.assertAlmostEqual(cw, area, delta=1e-6)
+
+    def test_req_005_ac_005_6_area_returns_float(self):
+        """REQ-005 / DES-006: polygon_area は float を返す。"""
+        self.assertIsInstance(self.area(SQUARE), float)
+
+    def test_req_005_area_fewer_than_3_points_raise_value_error(self):
+        """REQ-005 / DES-006: 点数 2 で ValueError。"""
+        with self.assertRaises(ValueError):
+            self.area([(0, 0), (10, 0)])
+
+
+class TestMaxLength(unittest.TestCase):
+    """T-023: 長さ max_length（REQ-005 AC-005-7, AC-005-10 / DES-006）。"""
+
+    def length(self, points):
+        return load_piece_shape().max_length(np.asarray(points, dtype=np.float64))
+
+    def test_req_005_ac_005_7_length_of_hand_computable_shapes(self):
+        """REQ-005 (AC-005-7, AC-005-10): 正方形（10√2）・長方形・L字形（凹形状）の長さ（px）が手計算と一致する（誤差1e-6）。"""
+        for name, points, _, length in AREA_LENGTH_CASES:
+            with self.subTest(shape=name):
+                self.assertAlmostEqual(self.length(points), length, delta=1e-6)
+
+    def test_req_005_ac_005_7_length_does_not_change_with_rotation(self):
+        """REQ-005 (AC-005-7): 長さが回転（30度）で変わらない（誤差1e-6）。"""
+        for name, points, _, length in AREA_LENGTH_CASES:
+            with self.subTest(shape=name):
+                rotated = rotate(points, 30.0, center=(5.0, 7.0))
+                self.assertAlmostEqual(self.length(rotated), length, delta=1e-6)
+
+    def test_req_005_ac_005_7_length_does_not_depend_on_orientation(self):
+        """REQ-005 (AC-005-7): 頂点の向き（時計回り・反時計回り）で長さが変わらない。"""
+        for name, points, _, length in AREA_LENGTH_CASES:
+            with self.subTest(shape=name):
+                self.assertAlmostEqual(self.length(points[::-1]), length, delta=1e-6)
+
+    def test_req_005_ac_005_7_length_returns_float(self):
+        """REQ-005 / DES-006: max_length は float を返す。"""
+        self.assertIsInstance(self.length(SQUARE), float)
+
+    def test_req_005_length_fewer_than_3_points_raise_value_error(self):
+        """REQ-005 / DES-006: 点数 2 で ValueError（2点間の距離は求まるが、多角形ではないため）。"""
+        with self.assertRaises(ValueError):
+            self.length([(0, 0), (10, 0)])
 
 
 if __name__ == "__main__":
