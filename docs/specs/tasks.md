@@ -1,6 +1,6 @@
 # タスクリスト: 〈アプリ名〉
 
-- バージョン: v0.8
+- バージョン: v0.9
 - 対応: requirements.md v1.0 / design.md v0.3
 
 ## 記入ルール
@@ -32,8 +32,8 @@
   - 確認方法: 自動テスト（テスト0件の実行）
   - ファイル: `src/__init__.py`、`src/*/__init__.py`、`tests/__init__.py`
 
-- [ ] T-002 YOLOv8n-seg の ONNX ファイルの作成と配置
-  - 担当者:（開発者1人。TBD-40）
+- [x] T-002 YOLOv8n-seg の ONNX ファイルの作成と配置
+  - 担当者: 中嶋亮介（開発者1人。TBD-40）
   - 担当モジュール: M1 vision（モデルを使うのは M1 の Extractor）
   - ブランチ: T-002-yolo-model
   - 対応: REQ-003（備考、AC-003-5）/ DES-003
@@ -42,8 +42,8 @@
   - 確認方法: 手動テスト（読み込みの確認）
   - ファイル: `models/yolov8n-seg.onnx`
 
-- [ ] T-003 物体抽出のテスト画像20枚の撮影と配置
-  - 担当者:
+- [x] T-003 物体抽出のテスト画像20枚の撮影と配置
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision（M1 のテストで使う。撮影は全員で分担してよい）
   - ブランチ: T-003-test-images
   - 対応: REQ-003（AC-003-7）/ DES-003（7章 テスト画像）
@@ -52,10 +52,10 @@
   - 確認方法: 手動テスト（レビュー者が枚数・内訳・背景色を確認する）
   - ファイル: `data/test_images/extraction/*`
 
-### M1 vision（担当: 　）
+### M1 vision（担当: 中嶋亮介）
 
-- [ ] T-004 （テスト）Candidate・ExtractionResult のデータ型
-  - 担当者:
+- [x] T-004 （テスト）Candidate・ExtractionResult のデータ型
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-004-test-vision-types
   - 対応: REQ-003 / DES-003（3.3 Candidate, ExtractionResult）
@@ -64,8 +64,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-005 （実装）Candidate・ExtractionResult のデータ型
-  - 担当者:
+- [x] T-005 （実装）Candidate・ExtractionResult のデータ型
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-005-vision-types
   - 対応: REQ-003 / DES-003
@@ -74,8 +74,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-006 （テスト）撮影画像の正規化 normalize_capture
-  - 担当者:
+- [x] T-006 （テスト）撮影画像の正規化 normalize_capture
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-006-test-normalize
   - 対応: REQ-003, REQ-005（AC-005-4 の前提）/ DES-002
@@ -84,8 +84,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-007 （実装）撮影画像の正規化 normalize_capture
-  - 担当者:
+- [x] T-007 （実装）撮影画像の正規化 normalize_capture
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-007-normalize
   - 対応: REQ-003, REQ-005 / DES-002
@@ -94,8 +94,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-008 （テスト）切り抜き画像の作成 make_cutout
-  - 担当者:
+- [x] T-008 （テスト）切り抜き画像の作成 make_cutout
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-008-test-cutout
   - 対応: REQ-003（AC-003-1）、REQ-004（AC-004-1）/ DES-004
@@ -104,8 +104,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-009 （実装）切り抜き画像の作成 make_cutout
-  - 担当者:
+- [x] T-009 （実装）切り抜き画像の作成 make_cutout
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-009-cutout
   - 対応: REQ-003, REQ-004 / DES-004
@@ -114,8 +114,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-010 （テスト）Extractor のモデル読み込みと ModelLoadError
-  - 担当者:
+- [x] T-010 （テスト）Extractor のモデル読み込みと ModelLoadError
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-010-test-model-load
   - 対応: REQ-003（AC-003-5）/ DES-003、6章（モデルの読み込み失敗）
@@ -124,8 +124,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-011 （実装）Extractor のモデル読み込みと ModelLoadError
-  - 担当者:
+- [x] T-011 （実装）Extractor のモデル読み込みと ModelLoadError
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-011-model-load
   - 対応: REQ-003 / DES-003
@@ -134,8 +134,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-012 （テスト）従来手法による抽出と「検出なし」
-  - 担当者:
+- [x] T-012 （テスト）従来手法による抽出と「検出なし」
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-012-test-classic
   - 対応: REQ-003（AC-003-6, AC-003-3）/ DES-003（手順2・3）
@@ -144,8 +144,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-013 （実装）従来手法による抽出と「検出なし」
-  - 担当者:
+- [x] T-013 （実装）従来手法による抽出と「検出なし」
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-013-classic
   - 対応: REQ-003（AC-003-6, AC-003-3）/ DES-003
@@ -154,8 +154,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-014 （テスト）YOLO による抽出と優先順位
-  - 担当者:
+- [x] T-014 （テスト）YOLO による抽出と優先順位
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-014-test-yolo
   - 対応: REQ-003（AC-003-5, AC-003-1）/ DES-003（手順1）
@@ -164,8 +164,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-015 （実装）YOLO の推論（入力の前処理と検出結果の読み出し）
-  - 担当者:
+- [x] T-015 （実装）YOLO の推論（入力の前処理と検出結果の読み出し）
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-015-yolo-infer
   - 対応: REQ-003（AC-003-5）/ DES-003
@@ -174,8 +174,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`、`tests/test_vision.py`
 
-- [ ] T-016 （実装）YOLO のマスクの復元と Candidate の作成、抽出の順序
-  - 担当者:
+- [x] T-016 （実装）YOLO のマスクの復元と Candidate の作成、抽出の順序
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-016-yolo-mask
   - 対応: REQ-003（AC-003-5, AC-003-6, AC-003-3）/ DES-003
@@ -184,8 +184,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-017 （テスト）Camera の失敗時の動作
-  - 担当者:
+- [x] T-017 （テスト）Camera の失敗時の動作
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-017-test-camera
   - 対応: REQ-002（AC-002-4, AC-002-7）/ DES-001
@@ -195,7 +195,7 @@
   - ファイル: `tests/test_vision.py`
 
 - [ ] T-018 （実装）Camera
-  - 担当者:
+  - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-018-camera
   - 対応: REQ-002（AC-002-1, AC-002-4, AC-002-7）/ DES-001
@@ -204,10 +204,10 @@
   - 確認方法: 自動テスト / 手動テスト
   - ファイル: `src/vision/camera.py`
 
-### M2 shape（担当: 　）
+### M2 shape（担当: 中嶋亮介）
 
-- [ ] T-019 （テスト）SizeParams・PieceShape のデータ型
-  - 担当者:
+- [x] T-019 （テスト）SizeParams・PieceShape のデータ型
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-019-test-shape-types
   - 対応: REQ-005 / DES-007（3.3 SizeParams, PieceShape）
@@ -216,8 +216,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_shape.py`
 
-- [ ] T-020 （実装）SizeParams・PieceShape のデータ型
-  - 担当者:
+- [x] T-020 （実装）SizeParams・PieceShape のデータ型
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-020-shape-types
   - 対応: REQ-005 / DES-007
@@ -226,8 +226,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/shape/piece_shape.py`
 
-- [ ] T-021 （テスト）頂点の間引き decimate_contour
-  - 担当者:
+- [x] T-021 （テスト）頂点の間引き decimate_contour
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-021-test-decimate
   - 対応: REQ-005（AC-005-2, AC-005-11）/ DES-005
@@ -236,8 +236,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_shape.py`
 
-- [ ] T-022 （実装）頂点の間引き decimate_contour
-  - 担当者:
+- [x] T-022 （実装）頂点の間引き decimate_contour
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-022-decimate
   - 対応: REQ-005 / DES-005
@@ -246,8 +246,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/shape/piece_shape.py`
 
-- [ ] T-023 （テスト）面積と長さ polygon_area・max_length
-  - 担当者:
+- [x] T-023 （テスト）面積と長さ polygon_area・max_length
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-023-test-area-length
   - 対応: REQ-005（AC-005-6, AC-005-7, AC-005-10）/ DES-006
@@ -256,8 +256,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_shape.py`
 
-- [ ] T-024 （実装）面積と長さ polygon_area・max_length
-  - 担当者:
+- [x] T-024 （実装）面積と長さ polygon_area・max_length
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-024-area-length
   - 対応: REQ-005 / DES-006
@@ -266,8 +266,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/shape/piece_shape.py`
 
-- [ ] T-025 （テスト）ゲーム内形状の生成 1: 基準倍率と面積の制限
-  - 担当者:
+- [x] T-025 （テスト）ゲーム内形状の生成 1: 基準倍率と面積の制限
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-025-test-build-area
   - 対応: REQ-005（AC-005-4, AC-005-5, AC-005-6, AC-005-10, AC-005-2）/ DES-007（手順1〜3）
@@ -276,8 +276,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_shape.py`
 
-- [ ] T-026 （テスト）ゲーム内形状の生成 2: 長さの制限・優先順位・凹形状・重心
-  - 担当者:
+- [x] T-026 （テスト）ゲーム内形状の生成 2: 長さの制限・優先順位・凹形状・重心
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-026-test-build-length
   - 対応: REQ-005（AC-005-7, AC-005-8, AC-005-9, AC-005-3, AC-005-11）/ DES-007（手順1, 4, 5）
@@ -286,8 +286,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_shape.py`
 
-- [ ] T-027 （実装）ゲーム内形状の生成 build_piece_shape
-  - 担当者:
+- [x] T-027 （実装）ゲーム内形状の生成 build_piece_shape
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-027-build-piece-shape
   - 対応: REQ-005（AC-005-1〜AC-005-11）/ DES-007
@@ -296,8 +296,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/shape/piece_shape.py`
 
-- [ ] T-028 （テスト）サムネイル make_thumbnail
-  - 担当者:
+- [x] T-028 （テスト）サムネイル make_thumbnail
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-028-test-thumbnail
   - 対応: REQ-004（AC-004-1, AC-004-5）/ DES-008
@@ -306,8 +306,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_shape.py`
 
-- [ ] T-029 （実装）サムネイル make_thumbnail
-  - 担当者:
+- [x] T-029 （実装）サムネイル make_thumbnail
+  - 担当者: 中嶋亮介
   - 担当モジュール: M2 shape
   - ブランチ: T-029-thumbnail
   - 対応: REQ-004 / DES-008
@@ -958,6 +958,7 @@
 | バージョン | 日付 | 変更内容 |
 |------------|------|----------|
 | v0.1 | | 初版 |
+| v0.9 | 2026-12-06 | T-002〜T-029 の担当者と M1・M2 の担当に中嶋亮介を記入し、マージ済みの T-002〜T-017・T-019〜T-029 を完了 [x] にした（T-018 は Windows での手動確認が済んでいないため未完了のまま） |
 | v0.8 | 2026-12-06 | T-026 (5) の「重心」を多角形の面としての重心と明記した（design.md v0.3 の D-12）。対応する design.md のバージョンを v0.3 に更新 |
 | v0.7 | 2026-12-06 | T-048・T-051・T-061 の担当者に伊藤優希を記入し、マージ済みのため完了 [x] にした |
 | v0.6 | 2026-12-06 | T-050・T-060・T-076 の担当者に伊藤優希を記入し、マージ済みのため完了 [x] にした |
