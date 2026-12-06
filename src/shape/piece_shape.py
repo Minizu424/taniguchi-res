@@ -27,3 +27,23 @@ class PieceShape:
     scale: float  # 画像のピクセル → px の最終倍率
     cutout: np.ndarray  # (h, w, 4) uint8。描画用の切り抜き画像（scale を適用済み）
     centroid_in_cutout: tuple[float, float]  # 切り抜き画像の中での重心の位置
+
+
+def decimate_contour(points: np.ndarray, max_points: int = 300) -> np.ndarray:
+    """輪郭の点列 (N, 2) の頂点を、順序を保って max_points 点以下に間引く（DES-005、AC-005-2, AC-005-11）。
+
+    - N <= max_points なら、すべての点をそのまま（コピーで）返す（AC-005-2）。
+    - N > max_points なら、k = 0, 1, …, max_points−1 について ⌊k × N / max_points⌋ 番目の点を選ぶ（AC-005-11）。
+    - 凸包化・その他の簡略化は行わない。
+    - 点列が (N, 2) でない場合、N < 3 の場合は ValueError。
+    """
+    points = np.asarray(points)
+    if points.ndim != 2 or points.shape[1] != 2:
+        raise ValueError("points must be an array of shape (N, 2)")
+    n = len(points)
+    if n < 3:
+        raise ValueError(f"points must have at least 3 points (got {n})")
+    if n <= max_points:
+        return points.copy()
+    indices = (np.arange(max_points) * n) // max_points
+    return points[indices].copy()
