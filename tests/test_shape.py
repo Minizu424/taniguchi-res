@@ -1,5 +1,6 @@
 """M2 shape のテスト。T-019: データ型 SizeParams・PieceShape（design.md 3.3、DES-007）。T-021: decimate_contour（DES-005）。
 T-023: polygon_area・max_length（DES-006）。
+T-025: build_piece_shape の基準倍率と面積の制限（DES-007 手順1〜3）。
 """
 
 import dataclasses
@@ -289,6 +290,150 @@ class TestMaxLength(unittest.TestCase):
         """REQ-005 / DES-006: 点数 2 で ValueError（2点間の距離は求まるが、多角形ではないため）。"""
         with self.assertRaises(ValueError):
             self.length([(0, 0), (10, 0)])
+
+
+
+def shoelace_area(points):
+    """テスト用: 多角形の面積の絶対値（座標から面積を求める公式）。"""
+    p = np.asarray(points, dtype=np.float64)
+    x, y = p[:, 0], p[:, 1]
+    return abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2.0
+
+
+def pairwise_max_length(points):
+    """テスト用: 任意の2頂点間の距離の最大値。"""
+    p = np.asarray(points, dtype=np.float64)
+    diff = p[:, None, :] - p[None, :, :]
+    return float(np.sqrt((diff ** 2).sum(axis=2)).max())
+
+
+def rect_contour(x, y, w, h):
+    """撮影画像の座標で、(x, y) を左上とする w×h の長方形の角4点（面積 w×h）。"""
+    return np.array([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], dtype=np.float64)
+
+
+def dense_rect_contour(x, y, w, h, n):
+    """長方形の辺の上に n 点を順に並べた輪郭（角を含む。n は 4 の倍数、w = h のとき辺ごとに n/4 点）。"""
+    per_side = n // 4
+    t = np.arange(per_side, dtype=np.float64) / per_side
+    sides = [
+        np.stack([x + w * t, np.full(per_side, y)], axis=1),
+        np.stack([np.full(per_side, x + w), y + h * t], axis=1),
+        np.stack([x + w - w * t, np.full(per_side, y + h)], axis=1),
+        np.stack([np.full(per_side, x), y + h - h * t], axis=1),
+    ]
+    return np.concatenate(sides)
+
+
+def make_candidate(contour, image_size=(720, 1280)):
+    """輪郭から Candidate を作る（マスク・切り抜き画像は輪郭の外接長方形に合わせた単純なもの）。"""
+    extraction = importlib.import_module("src.vision.extraction")
+    contour = np.asarray(contour, dtype=np.float64)
+    x0, y0 = np.floor(contour.min(axis=0)).astype(int)
+    x1, y1 = np.ceil(contour.max(axis=0)).astype(int)
+    mask = np.zeros(image_size, dtype=np.uint8)
+    mask[y0:y1, x0:x1] = 255
+    cutout = np.zeros((y1 - y0, x1 - x0, 4), dtype=np.uint8)
+    cutout[:, :, :3] = (40, 120, 200)
+    cutout[:, :, 3] = 255
+    return extraction.Candidate(
+        mask=mask, contour=contour, cutout=cutout, bbox=(int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
+        source="classic", score=1.0,
+    )
+
+
+# 長さの制限がかからない広い範囲（T-025 は面積の制限だけを確かめるため）
+WIDE_LENGTH = {"length_min": 1.0, "length_max": 1.0e6}
+
+
+class TestBuildPieceShapeScaleAndArea(unittest.TestCase):
+    """T-025: ゲーム内形状の生成 1: 基準倍率と面積の制限（REQ-005 AC-005-4, 005-5, 005-6, 005-10, 005-2 / DES-007 手順1〜3）。"""
+
+    def build(self, contour, **params):
+        module = load_piece_shape()
+        return module.build_piece_shape(make_candidate(contour), module.SizeParams(**params))
+
+    def assert_scaled_translation_of(self, vertices, contour, scale):
+        """vertices が contour × scale を平行移動しただけのもの（順序・頂点数も同じ）であることを確かめる。"""
+        expected = np.asarray(contour, dtype=np.float64) * scale
+        self.assertEqual(vertices.shape, expected.shape)
+        offset = vertices - expected
+        np.testing.assert_allclose(offset, np.broadcast_to(offset[0], offset.shape), atol=1e-6)
+
+    def test_req_005_ac_005_4_in_range_vertices_are_contour_times_base_scale(self):
+        """REQ-005 (AC-005-4): 面積・長さが範囲内なら、頂点が輪郭×base_scale（平行移動のみの差）で、scale == base_scale。"""
+        cases = [
+            ("square", rect_contour(100, 80, 40, 40)),  # ×2 で 80×80（面積 6400）
+            ("rectangle", rect_contour(300, 200, 60, 30)),  # ×2 で 120×60（面積 7200）
+        ]
+        for name, contour in cases:
+            with self.subTest(shape=name):
+                piece = self.build(contour, base_scale=2.0, area_min=100.0, area_max=1.0e6, **WIDE_LENGTH)
+                self.assertEqual(piece.scale, 2.0)
+                self.assert_scaled_translation_of(piece.vertices, contour, 2.0)
+                self.assertAlmostEqual(piece.area, shoelace_area(contour) * 4.0, delta=1e-6)
+
+    def test_req_005_ac_005_6_area_below_min_is_enlarged_to_min(self):
+        """REQ-005 (AC-005-6): 面積が下限未満なら、面積が下限に等しくなる（誤差1e-6）。"""
+        cases = [
+            ("square", rect_contour(100, 100, 10, 10), 2500.0),  # 面積 100 → 2500
+            ("rectangle", rect_contour(100, 100, 20, 5), 3600.0),  # 面積 100 → 3600
+        ]
+        for name, contour, area_min in cases:
+            with self.subTest(shape=name):
+                piece = self.build(contour, base_scale=1.0, area_min=area_min, area_max=1.0e6, **WIDE_LENGTH)
+                self.assertAlmostEqual(piece.area, area_min, delta=1e-6)
+                self.assertAlmostEqual(shoelace_area(piece.vertices), area_min, delta=1e-6)
+
+    def test_req_005_ac_005_6_area_above_max_is_shrunk_to_max(self):
+        """REQ-005 (AC-005-6): 面積が上限超なら、面積が上限に等しくなる（誤差1e-6）。"""
+        cases = [
+            ("square", rect_contour(100, 100, 100, 100), 4000.0),  # 面積 10000 → 4000
+            ("rectangle", rect_contour(100, 100, 200, 50), 2500.0),  # 面積 10000 → 2500
+        ]
+        for name, contour, area_max in cases:
+            with self.subTest(shape=name):
+                piece = self.build(contour, base_scale=1.0, area_min=1.0, area_max=area_max, **WIDE_LENGTH)
+                self.assertAlmostEqual(piece.area, area_max, delta=1e-6)
+                self.assertAlmostEqual(shoelace_area(piece.vertices), area_max, delta=1e-6)
+
+    def test_req_005_ac_005_6_area_limit_uses_one_scale_for_all_vertices(self):
+        """REQ-005 (AC-005-5, AC-005-6): 面積の制限をかけても、頂点は輪郭×scale の平行移動で、scale² × 元の面積 = 面積。"""
+        contour = rect_contour(100, 100, 20, 5)
+        piece = self.build(contour, base_scale=1.5, area_min=3600.0, area_max=1.0e6, **WIDE_LENGTH)
+        self.assert_scaled_translation_of(piece.vertices, contour, piece.scale)
+        self.assertAlmostEqual(piece.scale ** 2 * shoelace_area(contour), 3600.0, delta=1e-6)
+
+    def test_req_005_ac_005_5_aspect_ratio_is_kept(self):
+        """REQ-005 (AC-005-5): 拡大・縮小（基準倍率・面積の下限・上限）の前後で縦横比が変わらない。"""
+        contour = rect_contour(100, 100, 80, 20)  # 縦横比 4:1、面積 1600
+        for area_min, area_max in [(100.0, 1.0e6), (6400.0, 1.0e6), (1.0, 400.0)]:
+            with self.subTest(area_min=area_min, area_max=area_max):
+                piece = self.build(contour, base_scale=1.5, area_min=area_min, area_max=area_max, **WIDE_LENGTH)
+                w, h = piece.vertices.max(axis=0) - piece.vertices.min(axis=0)
+                self.assertAlmostEqual(w / h, 4.0, delta=1e-9)
+
+    def test_req_005_ac_005_10_area_and_length_are_px_values_of_vertices(self):
+        """REQ-005 (AC-005-10): area・length は、頂点（px）から計算した面積・長さと一致する（誤差1e-6）。"""
+        cases = [
+            ("in_range", rect_contour(100, 80, 40, 40), dict(area_min=100.0, area_max=1.0e6)),
+            ("below_min", rect_contour(100, 100, 20, 5), dict(area_min=3600.0, area_max=1.0e6)),
+            ("above_max", rect_contour(100, 100, 200, 50), dict(area_min=1.0, area_max=2500.0)),
+        ]
+        for name, contour, area_params in cases:
+            with self.subTest(case=name):
+                piece = self.build(contour, base_scale=2.0, **area_params, **WIDE_LENGTH)
+                self.assertAlmostEqual(piece.area, shoelace_area(piece.vertices), delta=1e-6)
+                self.assertAlmostEqual(piece.length, pairwise_max_length(piece.vertices), delta=1e-6)
+
+    def test_req_005_ac_005_2_up_to_300_points_keep_vertex_count(self):
+        """REQ-005 (AC-005-2): 点数300以下の輪郭は、頂点数が変わらない（すべての点を順序どおりに使う）。"""
+        for n in (4, 100, 300):
+            with self.subTest(n=n):
+                contour = dense_rect_contour(200, 150, 60, 60, n)
+                piece = self.build(contour, base_scale=1.0, area_min=1.0, area_max=1.0e6, **WIDE_LENGTH)
+                self.assertEqual(len(piece.vertices), n)
+                self.assert_scaled_translation_of(piece.vertices, contour, piece.scale)
 
 
 if __name__ == "__main__":
