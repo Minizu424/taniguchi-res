@@ -131,6 +131,118 @@ class TestMoveLimit(AimTestCase):
         self.assertPose(aim.pose(), HALF)
 
 
+# 回転キーで1秒回したときの角度の許容誤差（度）。〈許容誤差〉は TBD-32 で未決のため、
+# update(dt) の経過時間で回転させる実装なら誤差なく一致する前提で小さな値を置く。
+ROTATE_TOLERANCE_DEG = 1e-6
+
+
+def half_extent_x(angle_deg: float) -> float:
+    """角度 angle_deg に回転した一辺 SQUARE_SIZE の正方形の、重心から左右の端までの距離。"""
+    theta = np.radians(angle_deg)
+    return HALF * (abs(np.cos(theta)) + abs(np.sin(theta)))
+
+
+class TestRotation(AimTestCase):
+    """T-055: ホイールとキーによる回転。角度は右回り（時計回り）が正。"""
+
+    def test_req_006_wheel_notch_rotates_clockwise_and_counterclockwise(self):
+        """REQ-006 AC-006-11, AC-006-26: wheel(120) で +WHEEL_DEG_PER_NOTCH（右回り）、wheel(-120) で −。"""
+        aim = self.make_aim()
+        aim.wheel(120)
+        self.assertPose(aim.pose(), CENTER_X, angle_deg=config.WHEEL_DEG_PER_NOTCH)
+
+        aim = self.make_aim()
+        aim.wheel(-120)
+        self.assertPose(aim.pose(), CENTER_X, angle_deg=-config.WHEEL_DEG_PER_NOTCH)
+
+    def test_req_006_wheel_half_notch_rotates_half_angle(self):
+        """REQ-006 AC-006-11: wheel(60) で1目盛りの半分の角度だけ回る。"""
+        aim = self.make_aim()
+        aim.wheel(60)
+        self.assertPose(aim.pose(), CENTER_X, angle_deg=config.WHEEL_DEG_PER_NOTCH / 2)
+
+    def test_req_006_wheel_angle_does_not_depend_on_event_count(self):
+        """REQ-006 AC-006-25: wheel(60) を2回と wheel(120) を1回で同じ角度になる。"""
+        twice = self.make_aim()
+        twice.wheel(60)
+        twice.wheel(60)
+        once = self.make_aim()
+        once.wheel(120)
+        self.assertAlmostEqual(twice.pose().angle_deg, once.pose().angle_deg, delta=1e-9)
+
+    def test_req_006_rotate_key_rotates_at_rotate_speed_while_pressed(self):
+        """REQ-006 AC-006-12, AC-006-2: 回転キーを押して計1秒で ROTATE_SPEED_DEG、離した後は変わらない。"""
+        for direction in (+1, -1):
+            with self.subTest(direction=direction):
+                aim = self.make_aim()
+                aim.rotate_key(direction, True, False)
+                aim.update(0.5)
+                aim.update(0.5)
+                expected = direction * config.ROTATE_SPEED_DEG
+                self.assertAlmostEqual(aim.pose().angle_deg, expected, delta=ROTATE_TOLERANCE_DEG)
+                aim.rotate_key(direction, False, False)
+                aim.update(0.5)
+                self.assertAlmostEqual(aim.pose().angle_deg, expected, delta=ROTATE_TOLERANCE_DEG)
+
+    def test_req_006_rotate_key_repeat_does_not_add_rotation(self):
+        """REQ-006 AC-006-21: is_repeat=True の回転キーで回転量が増えない。"""
+        aim = self.make_aim()
+        aim.rotate_key(+1, True, False)
+        for _ in range(10):
+            aim.rotate_key(+1, True, True)
+        self.assertAlmostEqual(aim.pose().angle_deg, 0.0, delta=ROTATE_TOLERANCE_DEG)
+        aim.update(1.0)
+        for _ in range(10):
+            aim.rotate_key(+1, True, True)
+        self.assertAlmostEqual(aim.pose().angle_deg, config.ROTATE_SPEED_DEG, delta=ROTATE_TOLERANCE_DEG)
+
+    def test_req_006_rotation_keeps_centroid(self):
+        """REQ-006 AC-006-2: 回転の前後で重心の位置が変わらない（端で制限されない位置）。"""
+        aim = self.make_aim()
+        aim.wheel(120 * 3)
+        self.assertAlmostEqual(aim.pose().x, CENTER_X, delta=1e-6)
+        self.assertAlmostEqual(aim.pose().y, DROP_Y, delta=1e-6)
+        aim.rotate_key(-1, True, False)
+        aim.update(0.25)
+        aim.rotate_key(-1, False, False)
+        self.assertAlmostEqual(aim.pose().x, CENTER_X, delta=1e-6)
+        self.assertAlmostEqual(aim.pose().y, DROP_Y, delta=1e-6)
+
+    def test_req_006_rotation_near_edge_is_pushed_back_inside(self):
+        """REQ-006 AC-006-8（D-08）: 端の近くで回転して画面からはみ出す場合、端に接する位置へ戻る。"""
+        notches_for_45_deg = 45.0 / config.WHEEL_DEG_PER_NOTCH
+        angle_delta = int(round(120 * notches_for_45_deg))
+        for edge, drag_to, expected_x in (
+            ("right", CENTER_X + 1000, lambda a: config.SCREEN_W - half_extent_x(a)),
+            ("left", CENTER_X - 1000, lambda a: half_extent_x(a)),
+        ):
+            with self.subTest(edge=edge):
+                aim = self.make_aim()
+                self.assertTrue(aim.drag_start(CENTER_X, DROP_Y))
+                aim.drag_move(drag_to, DROP_Y)
+                aim.drag_end()
+                aim.wheel(angle_delta)
+                angle = aim.pose().angle_deg
+                self.assertGreater(abs(angle), 1.0)  # 実際に回っている
+                self.assertAlmostEqual(aim.pose().x, expected_x(angle), delta=1e-6)
+                self.assertAlmostEqual(aim.pose().y, DROP_Y, delta=1e-6)
+
+    def test_req_006_rotation_works_while_dragging(self):
+        """REQ-006 AC-006-22: ドラッグ中もホイール・回転キーで回転できる。"""
+        aim = self.make_aim()
+        self.assertTrue(aim.drag_start(CENTER_X, DROP_Y))
+        aim.wheel(120)
+        self.assertAlmostEqual(aim.pose().angle_deg, config.WHEEL_DEG_PER_NOTCH, delta=1e-9)
+        aim.rotate_key(+1, True, False)
+        aim.update(0.5)
+        aim.rotate_key(+1, False, False)
+        expected = config.WHEEL_DEG_PER_NOTCH + config.ROTATE_SPEED_DEG * 0.5
+        self.assertAlmostEqual(aim.pose().angle_deg, expected, delta=ROTATE_TOLERANCE_DEG)
+        # ドラッグは続いている
+        aim.drag_move(CENTER_X + 40, DROP_Y)
+        self.assertAlmostEqual(aim.pose().x, CENTER_X + 40, delta=1e-6)
+
+
 class TestClickDoesNotDrop(AimTestCase):
     def test_req_006_click_does_not_drop(self):
         """REQ-006 AC-006-19: drag_start・drag_end だけでは update が True を返さない（クリックで落下しない）。"""
