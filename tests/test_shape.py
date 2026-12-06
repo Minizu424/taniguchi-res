@@ -3,6 +3,7 @@ T-023: polygon_area・max_length（DES-006）。
 T-025: build_piece_shape の基準倍率と面積の制限（DES-007 手順1〜3）。
 T-026: build_piece_shape の長さの制限・優先順位・凹形状・重心（DES-007 手順1, 4, 5）。
 T-027: build_piece_shape の centroid_in_cutout（design.md 3.3、DES-007 手順5）と輪郭の点数の確認。
+T-028: サムネイル make_thumbnail（DES-008）。
 """
 
 import dataclasses
@@ -677,6 +678,95 @@ class TestBuildPieceShapeCentroidInCutout(unittest.TestCase):
         params = module.SizeParams(base_scale=1.0, area_min=1.0, area_max=1.0e6, length_min=1.0, length_max=1.0e6)
         with self.assertRaises(ValueError):
             module.build_piece_shape(candidate, params)
+
+
+
+def make_square_piece(side):
+    """一辺 side px の正方形の PieceShape を直接作る（頂点は重心を原点、切り抜き画像は side×side の BGRA）。"""
+    module = load_piece_shape()
+    half = side / 2.0
+    vertices = np.array([(-half, -half), (half, -half), (half, half), (-half, half)], dtype=np.float64)
+    cutout = np.zeros((side, side, 4), dtype=np.uint8)
+    cutout[:, :, :3] = (200, 100, 50)
+    cutout[:, :, 3] = 255
+    return module.PieceShape(
+        vertices=vertices, area=float(side * side), length=float(side * np.sqrt(2.0)), scale=1.0,
+        cutout=cutout, centroid_in_cutout=(half, half),
+    )
+
+
+def make_built_piece(width, height, base_scale):
+    """width×height の長方形のマスクから、実際の抽出と同じ手順で作った PieceShape（build_piece_shape）。"""
+    module = load_piece_shape()
+    mask = np.zeros((600, 800), dtype=np.uint8)
+    mask[50:50 + height, 60:60 + width] = 255
+    params = module.SizeParams(base_scale=base_scale, area_min=1.0, area_max=1.0e9, length_min=1.0, length_max=1.0e6)
+    return module.build_piece_shape(make_candidate_from_mask(mask), params)
+
+
+def vertex_bbox_size(piece):
+    """形状の外接長方形の幅・高さ（px）。"""
+    w, h = piece.vertices.max(axis=0) - piece.vertices.min(axis=0)
+    return float(w), float(h)
+
+
+class TestMakeThumbnail(unittest.TestCase):
+    """T-028: サムネイル make_thumbnail（REQ-004 AC-004-1, AC-004-5 / DES-008）。"""
+
+    def thumbnail(self, piece):
+        return load_piece_shape().make_thumbnail(piece)
+
+    def test_req_004_ac_004_1_thumbnail_is_bgra(self):
+        """REQ-004 (AC-004-1): サムネイルは BGRA（(h, w, 4) の uint8）。"""
+        for side in (100, 200):
+            with self.subTest(side=side):
+                thumb = self.thumbnail(make_square_piece(side))
+                self.assertEqual(thumb.ndim, 3)
+                self.assertEqual(thumb.shape[2], 4)
+                self.assertEqual(thumb.dtype, np.uint8)
+
+    def test_req_004_ac_004_5_thumbnail_size_equals_shape_bbox(self):
+        """REQ-004 (AC-004-5) / DES-008: 一辺100px・200px の正方形のサムネイルの大きさが、形状の外接長方形の px と一致する（誤差1px）。"""
+        for side in (100, 200):
+            with self.subTest(side=side):
+                piece = make_square_piece(side)
+                h, w = self.thumbnail(piece).shape[:2]
+                bw, bh = vertex_bbox_size(piece)
+                self.assertLessEqual(abs(w - bw), 1.0)
+                self.assertLessEqual(abs(h - bh), 1.0)
+
+    def test_req_004_ac_004_5_thumbnail_size_ratio_equals_shape_size_ratio(self):
+        """REQ-004 (AC-004-5): 2つのサムネイルの幅・高さの比が、ゲーム内形状の大きさの比と一致する（誤差1px）。"""
+        small, large = make_square_piece(100), make_square_piece(200)
+        sh, sw = self.thumbnail(small).shape[:2]
+        lh, lw = self.thumbnail(large).shape[:2]
+        (sbw, sbh), (lbw, lbh) = vertex_bbox_size(small), vertex_bbox_size(large)
+        self.assertLessEqual(abs(lw - sw * lbw / sbw), 1.0)
+        self.assertLessEqual(abs(lh - sh * lbh / sbh), 1.0)
+
+    def test_req_004_ac_004_5_built_shapes_keep_game_scale(self):
+        """REQ-004 (AC-004-5): build_piece_shape で作った大きさの異なる形状でも、サムネイルはゲーム内と同じ縮尺。
+
+        輪郭の点は画素の中心を通るため、外接長方形は切り抜き画像より scale だけ小さい（design.md 3.3）。
+        そのため外接長方形との誤差は 1px + scale とする。大きさの比は誤差1px。
+        """
+        # (名前, 形状 a, 形状 b, ゲーム内での大きさの比 b / a)
+        cases = [
+            ("square_100_vs_200", make_built_piece(100, 100, 1.0), make_built_piece(200, 200, 1.0), 2.0),
+            ("rect_scale_0.5_vs_1.5", make_built_piece(160, 80, 0.5), make_built_piece(160, 80, 1.5), 3.0),
+        ]
+        for name, a, b, ratio in cases:
+            with self.subTest(case=name):
+                thumbs = [self.thumbnail(a), self.thumbnail(b)]
+                for piece, thumb in zip((a, b), thumbs):
+                    h, w = thumb.shape[:2]
+                    bw, bh = vertex_bbox_size(piece)
+                    self.assertEqual(thumb.shape[2], 4)
+                    self.assertLessEqual(abs(w - bw), 1.0 + piece.scale)
+                    self.assertLessEqual(abs(h - bh), 1.0 + piece.scale)
+                (ah, aw), (bh_, bw_) = thumbs[0].shape[:2], thumbs[1].shape[:2]
+                self.assertLessEqual(abs(bw_ - aw * ratio), 1.0)
+                self.assertLessEqual(abs(bh_ - ah * ratio), 1.0)
 
 
 if __name__ == "__main__":
