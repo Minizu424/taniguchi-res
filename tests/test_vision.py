@@ -487,5 +487,82 @@ class TestClassicExtraction(unittest.TestCase):
                 self.assertEqual(result.candidates, [])
 
 
+
+def read_normalized(name):
+    """data/test_images/extraction/ の画像を読み、normalize_capture で正規化して返す（DES-003 の入力）。"""
+    import cv2
+
+    image = cv2.imread(os.path.join(EXTRACTION_DIR, name))
+    if image is None:
+        raise FileNotFoundError(name)
+    return load_extraction().normalize_capture(image)
+
+
+class TestYoloExtraction(unittest.TestCase):
+    """T-014: YOLO による抽出と優先順位（REQ-003 AC-003-5, AC-003-1 / DES-003 手順1）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        extraction = load_extraction()
+        cls.extractor = extraction.Extractor(MODEL_PATH)
+        cls.results = {}
+
+    def extract(self, name):
+        """画像ごとの結果を1回だけ計算して使い回す。"""
+        if name not in self.results:
+            self.results[name] = self.extractor.extract_candidates(read_normalized(name))
+        return self.results[name]
+
+    def test_req_003_ac_003_1_in_class_images_return_result_without_exception(self):
+        """REQ-003 (AC-003-1): クラス内の画像10枚で、例外なく ExtractionResult が返る。"""
+        extraction = load_extraction()
+        for name in IN_NAMES:
+            with self.subTest(name=name):
+                result = self.extract(name)
+                self.assertIsInstance(result, extraction.ExtractionResult)
+                self.assertIn(result.method, ("yolo", "classic", "none"))
+
+    def test_req_003_ac_003_5_in_class_images_are_detected_by_yolo(self):
+        """REQ-003 (AC-003-5): クラス内の画像のうち1枚以上で method == "yolo" になる（YOLO の経路が使われる）。"""
+        methods = {name: self.extract(name).method for name in IN_NAMES}
+        self.assertTrue(any(m == "yolo" for m in methods.values()), methods)
+
+    def test_req_003_ac_003_5_yolo_result_has_only_yolo_candidates_with_score_0_5_or_more(self):
+        """REQ-003 (AC-003-5): method == "yolo" なら、全候補が source == "yolo" かつ score >= 0.5 で、classic が混ざらない。"""
+        for name in IN_NAMES:
+            result = self.extract(name)
+            if result.method != "yolo":
+                continue
+            with self.subTest(name=name):
+                self.assertGreater(len(result.candidates), 0)
+                for candidate in result.candidates:
+                    self.assertEqual(candidate.source, "yolo")
+                    self.assertNotEqual(candidate.source, "classic")
+                    self.assertGreaterEqual(candidate.score, 0.5)
+
+    def test_req_003_ac_003_5_candidate_contour_and_cutout(self):
+        """REQ-003 (AC-003-5, AC-003-1): クラス内の画像の各候補の contour が3点以上、cutout が BGRA。"""
+        import numpy as np
+
+        for name in IN_NAMES:
+            result = self.extract(name)
+            with self.subTest(name=name):
+                for candidate in result.candidates:
+                    self.assertEqual(candidate.contour.ndim, 2)
+                    self.assertEqual(candidate.contour.shape[1], 2)
+                    self.assertGreaterEqual(candidate.contour.shape[0], 3)
+                    self.assertEqual(candidate.cutout.ndim, 3)
+                    self.assertEqual(candidate.cutout.shape[2], 4)
+                    self.assertEqual(candidate.cutout.dtype, np.uint8)
+
+    def test_req_003_ac_003_1_all_20_images_return_result_without_exception(self):
+        """REQ-003 (AC-003-1, AC-003-5): 全20枚で例外が出ずに結果が返る。"""
+        extraction = load_extraction()
+        for name in IN_NAMES + OUT_NAMES:
+            with self.subTest(name=name):
+                result = self.extract(name)
+                self.assertIsInstance(result, extraction.ExtractionResult)
+
+
 if __name__ == "__main__":
     unittest.main()
