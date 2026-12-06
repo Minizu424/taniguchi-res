@@ -95,7 +95,7 @@ PieceShape（M2 が作る）
   length: float                         # 頂点間の最大距離（px）
   scale: float                          # 画像のピクセル → px の最終倍率
   cutout: ndarray (h, w, 4) uint8       # 描画用の切り抜き画像（scale を適用済み、重心が画像のどこにあるかを centroid_in_cutout に持つ）
-  centroid_in_cutout: tuple[float, float]  # 切り抜き画像の中での重心（D-12）の位置。cutout の左上を原点とし、右が +x・下が +y の px。vertices をこの値だけ平行移動すると、cutout の上の物体の輪郭に重なる（誤差1px）
+  centroid_in_cutout: tuple[float, float]  # 切り抜き画像の中での重心（D-12）の位置。cutout の左上を原点とし、右が +x・下が +y の px。vertices をこの値だけ平行移動すると、cutout の上の物体の輪郭に重なる（誤差 1px + 0.5×scale。輪郭の点は画素の中心を通るため、物体の端から半画素×scale だけ内側にある）
 
 Pose（M3 が返す）
   x: float; y: float                    # 重心のワールド座標
@@ -440,4 +440,4 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 | v0.1 | 2026-11-30 | 初版。5モジュール（vision / shape / physics / game / ui）への分割、公開インタフェース DES-001〜017、状態遷移、エラー処理、テスト方針、要求との対応表、設計判断 D-01〜11 を作成 |
 | v0.2 | 2026-12-02 | DES-013 に `piece_bottom_offset` の定義（重心から下端までの距離、下向きが正）と余白の式を追加 |
 | v0.3 | 2026-12-06 | 「重心」を多角形の面としての重心と定義（D-12 を追加）。3.3 の `PieceShape.vertices` と DES-007 の手順5に明記 |
-| v0.4 | 2026-12-06 | 3.3 の `PieceShape.centroid_in_cutout` と DES-007 の手順5に、切り抜き画像の左上を原点とした重心の位置（px）であることを明記 |
+| v0.4 | 2026-12-06 | 3.3 の `PieceShape.centroid_in_cutout` と DES-007 の手順5に、切り抜き画像の左上を原点とした重心の位置（px）であることを明記。輪郭との重なりの誤差は 1px + 0.5×scale |
