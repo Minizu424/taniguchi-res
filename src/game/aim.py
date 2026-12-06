@@ -1,0 +1,107 @@
+"""落下前の位置・角度の操作（DES-012）。
+
+T-052 では、初期位置・ドラッグ・移動の範囲を実装する。
+キーによる移動（T-054）、回転（T-056）、制限時間と落下操作（T-058）は後のタスクで追加する。
+
+座標はすべてゲーム画面座標（1280×720、y は下向き）。角度は度で、右回り（時計回り）が正。
+対応REQ: REQ-006（AC-006-1, AC-006-7, AC-006-8, AC-006-17, AC-006-19）、design.md 9章 D-08
+"""
+
+import math
+
+import numpy as np
+
+from src.physics.world import Pose
+from src.shape.piece_shape import PieceShape
+
+INITIAL_X = 640.0  # 初期位置の重心 x（画面中央。D-08）
+INITIAL_ANGLE_DEG = 0.0  # 初期角度（D-08）
+
+
+def _point_in_polygon(x: float, y: float, polygon: np.ndarray) -> bool:
+    """点 (x, y) が多角形の内側にあるか（交差数による判定）。凹形状にも使える。"""
+    inside = False
+    count = len(polygon)
+    for i in range(count):
+        x1, y1 = polygon[i]
+        x2, y2 = polygon[(i + 1) % count]
+        if (y1 > y) != (y2 > y):
+            cross_x = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if x < cross_x:
+                inside = not inside
+    return inside
+
+
+class AimController:
+    """落下前のオブジェクトの位置・角度を操作する。
+
+    - 作成直後は重心 x = 640・角度 0 で、y は drop_y に固定する（D-08, AC-006-7）。
+    - ドラッグは輪郭の内側で始めた場合だけ受け付け、x の変化量だけ左右に動かす（AC-006-1, AC-006-17）。
+    - 位置は、回転後の全頂点が x = 0〜SCREEN_W に収まるよう常に制限する（AC-006-8）。
+    - クリック（drag_start・drag_end）では落下しない（AC-006-19）。
+    """
+
+    def __init__(self, shape: PieceShape, drop_y: float, config) -> None:
+        self._vertices = np.asarray(shape.vertices, dtype=np.float64)
+        self._drop_y = float(drop_y)
+        self._screen_w = float(config.SCREEN_W)
+        self._x = INITIAL_X
+        self._angle_deg = INITIAL_ANGLE_DEG
+        self._dragging = False
+        self._last_drag_x = 0.0
+        self._clamp_x()
+
+    # --- 位置と形状 ---
+
+    def pose(self) -> Pose:
+        """現在の位置・角度（ゲーム画面座標）。"""
+        return Pose(self._x, self._drop_y, self._angle_deg)
+
+    def _outline(self) -> np.ndarray:
+        """回転・平行移動した後の頂点列（ゲーム画面座標）。"""
+        theta = math.radians(self._angle_deg)
+        cos_t, sin_t = math.cos(theta), math.sin(theta)
+        # y が下向きの座標系で、正の角度が画面上の右回りになる回転
+        rotation = np.array([[cos_t, -sin_t], [sin_t, cos_t]])
+        return self._vertices @ rotation.T + np.array([self._x, self._drop_y])
+
+    def _clamp_x(self) -> None:
+        """オブジェクト全体が画面の左端〜右端に収まるよう x を制限する（AC-006-8）。"""
+        outline_x = self._outline()[:, 0]
+        left = outline_x.min()
+        right = outline_x.max()
+        if left < 0.0:
+            self._x -= left
+        elif right > self._screen_w:
+            self._x -= right - self._screen_w
+
+    # --- ドラッグ ---
+
+    def drag_start(self, x: float, y: float) -> bool:
+        """輪郭の内側ならドラッグを始めて True を返す。外側なら False（AC-006-17）。"""
+        self._dragging = _point_in_polygon(x, y, self._outline())
+        if self._dragging:
+            self._last_drag_x = x
+        return self._dragging
+
+    def drag_move(self, x: float, y: float) -> None:
+        """前回からの x の変化量だけ左右に動かす。y は使わない（AC-006-1, AC-006-7）。"""
+        if not self._dragging:
+            return
+        self._x += x - self._last_drag_x
+        self._last_drag_x = x
+        self._clamp_x()
+
+    def drag_end(self) -> None:
+        """ドラッグを終え、その時点の位置で止める（AC-006-17）。"""
+        self._dragging = False
+
+    # --- 時間 ---
+
+    def update(self, dt: float) -> bool:
+        """時間を進め、落下すべきときに True を返す。
+
+        落下操作と制限時間は T-058 で実装する。T-052 の時点では落下の条件がないため、
+        常に False を返す（クリックで落下しない。AC-006-19）。
+        """
+        return False
