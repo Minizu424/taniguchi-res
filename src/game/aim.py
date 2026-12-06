@@ -1,10 +1,10 @@
 """落下前の位置・角度の操作（DES-012）。
 
-T-052 では、初期位置・ドラッグ・移動の範囲を実装する。
-キーによる移動（T-054）、回転（T-056）、制限時間と落下操作（T-058）は後のタスクで追加する。
+T-052 で初期位置・ドラッグ・移動の範囲を、T-054 でキーによる移動を実装した。
+回転（T-056）、制限時間と落下操作（T-058）は後のタスクで追加する。
 
 座標はすべてゲーム画面座標（1280×720、y は下向き）。角度は度で、右回り（時計回り）が正。
-対応REQ: REQ-006（AC-006-1, AC-006-7, AC-006-8, AC-006-17, AC-006-19）、design.md 9章 D-08
+対応REQ: REQ-006（AC-006-1, AC-006-5〜AC-006-8, AC-006-17〜AC-006-20, AC-006-22）、design.md 9章 D-08
 """
 
 import math
@@ -16,6 +16,7 @@ from src.shape.piece_shape import PieceShape
 
 INITIAL_X = 640.0  # 初期位置の重心 x（画面中央。D-08）
 INITIAL_ANGLE_DEG = 0.0  # 初期角度（D-08）
+DIRECTIONS = (-1, 1)  # 左（左回り）/ 右（右回り）
 
 
 def _point_in_polygon(x: float, y: float, polygon: np.ndarray) -> bool:
@@ -39,12 +40,15 @@ class AimController:
     - ドラッグは輪郭の内側で始めた場合だけ受け付け、x の変化量だけ左右に動かす（AC-006-1, AC-006-17）。
     - 位置は、回転後の全頂点が x = 0〜SCREEN_W に収まるよう常に制限する（AC-006-8）。
     - クリック（drag_start・drag_end）では落下しない（AC-006-19）。
+    - 移動キーは1回（キーリピートも1回）ごとに KEY_MOVE_PX だけ動かす。ドラッグ中は無視する
+      （AC-006-5, AC-006-20, AC-006-22）。
     """
 
     def __init__(self, shape: PieceShape, drop_y: float, config) -> None:
         self._vertices = np.asarray(shape.vertices, dtype=np.float64)
         self._drop_y = float(drop_y)
         self._screen_w = float(config.SCREEN_W)
+        self._key_move_px = float(config.KEY_MOVE_PX)
         self._x = INITIAL_X
         self._angle_deg = INITIAL_ANGLE_DEG
         self._dragging = False
@@ -95,6 +99,24 @@ class AimController:
     def drag_end(self) -> None:
         """ドラッグを終え、その時点の位置で止める（AC-006-17）。"""
         self._dragging = False
+
+    # --- キー ---
+
+    def key_move(self, direction: int, is_repeat: bool) -> None:
+        """移動キー1回分（KEY_MOVE_PX）だけ左右に動かす。
+
+        direction は −1（左）/ +1（右）。キーリピートも1回分として動かす（AC-006-20）。
+        ドラッグ中は位置を変えない（AC-006-22）。移動後の位置は画面内に制限する（AC-006-8）。
+
+        Raises:
+            ValueError: direction が −1・+1 以外のとき。
+        """
+        if direction not in DIRECTIONS or isinstance(direction, bool):
+            raise ValueError(f"direction は -1 または 1: {direction!r}")
+        if self._dragging:
+            return
+        self._x += direction * self._key_move_px
+        self._clamp_x()
 
     # --- 時間 ---
 
