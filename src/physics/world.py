@@ -2,6 +2,7 @@
 
 - T-031: データ型 Pose と PhysicsConfig
 - T-033: PhysicsWorld のコンストラクタ（床と土台）、add_piece、step、poses
+- T-035: 凹形状の凸多角形への分解、めり込みの許容量（collision_slop）
 
 座標はワールド座標（y 下向き、重力は +y 方向）。角度は度で、正が右回り。
 y 下向きの座標系では、pymunk の角度（ラジアン、数学的に正の回転）と向きが一致する。
@@ -11,6 +12,7 @@ import math
 from dataclasses import dataclass
 
 import pymunk
+from pymunk.autogeometry import convex_decomposition
 
 from src.shape.piece_shape import PieceShape
 
@@ -51,6 +53,70 @@ FLOOR_X_MAX = 100000.0
 FLOOR_THICKNESS = 1000.0
 # step で「step_dt 以上たまったか」を比べるときの許容誤差（秒）
 STEP_EPS = 1e-9
+# 衝突形状どうしのめり込みの許容量（px）。静止後の重なり面積はおよそ「接触の幅 × この値」になる。
+# pymunk の既定値 0.1 では幅 50px の接触で約 5px² 重なり、T-034 (2) の 1px² を超えるため小さくする。
+# 小さすぎると物体が細かく震え、静止判定（AC-008-2）に影響するため、T-034 のテストが通る範囲で
+# 大きめの値にする（0.02 では幅 50px で約 1.0px² となり通らない）
+COLLISION_SLOP = 0.015
+# 凸多角形への分解の許容誤差（px）。0 は凹みを近似せず、正確に分解する
+DECOMPOSITION_TOLERANCE = 0.0
+# 分解した凸多角形の面積の合計と元の多角形の面積の差の許容値（相対誤差）。
+# これを超えたら分解に失敗した（自己交差した輪郭など）とみなす
+DECOMPOSITION_AREA_RTOL = 1e-6
+# これより面積の小さい凸多角形（ほぼ一直線上の点）は衝突形状にしない（px²）
+MIN_PART_AREA = 1e-9
+
+
+def _signed_area(points) -> float:
+    """多角形の符号付き面積（座標から面積を求める公式）。"""
+    total = 0.0
+    n = len(points)
+    for i in range(n):
+        x0, y0 = points[i]
+        x1, y1 = points[(i + 1) % n]
+        total += x0 * y1 - x1 * y0
+    return total / 2.0
+
+
+def _convex_parts(vertices, density: float) -> list[tuple[list, float]]:
+    """頂点列を凸多角形に分解し、(凸多角形の頂点列, 密度) のリストを返す（T-035、AC-005-9, AC-007-4）。
+
+    - pymunk の convex_decomposition は、閉じた点列（始点を末尾に重複させる）で、
+      符号付き面積が正の向き（y 下向きの座標系では画面上の右回り）を要求するため、
+      逆向きなら頂点の並びを反転する。
+    - 分解は形状の座標（重心が原点、3.3）のまま行うので、各凸多角形を面積×密度で
+      足し合わせた重心は元の多角形の重心（原点）と一致し、Body の位置が重心になる。
+    - 失敗した場合（例外が出た、または凸多角形の面積の合計が元の面積と一致しない。
+      自己交差した輪郭など）は、凸包1つを衝突形状にし、質量が「元の多角形の面積 × density」
+      になるよう密度を調整する。この場合は凹みが埋まり、重心は凸包の重心になるため
+      Body の位置（形状の原点）と一致しない。描画は形状の原点を Pose に合わせるので、
+      見た目と衝突形状の位置はずれない。
+    """
+    points = [(float(x), float(y)) for x, y in vertices]
+    area = _signed_area(points)
+    if area < 0.0:
+        points.reverse()
+        area = -area
+
+    if area > 0.0:
+        try:
+            parts = convex_decomposition(points + [points[0]], DECOMPOSITION_TOLERANCE)
+        except AssertionError:
+            parts = []
+        # 閉じた点列で返るので末尾の重複点を除き、面積がほぼ0のものは捨てる
+        polygons = [[(p.x, p.y) for p in part[:-1]] for part in parts]
+        polygons = [poly for poly in polygons if abs(_signed_area(poly)) > MIN_PART_AREA]
+        total = sum(abs(_signed_area(poly)) for poly in polygons)
+        if polygons and abs(total - area) <= DECOMPOSITION_AREA_RTOL * area:
+            return [(poly, density) for poly in polygons]
+
+    # 分解に失敗した: 凸包にし、質量が元の多角形の面積 × density になるよう密度を調整する
+    hull_poly = pymunk.Poly(None, points)  # pymunk.Poly は頂点列の凸包を作る
+    hull = [(v.x, v.y) for v in hull_poly.get_vertices()]
+    hull_area = hull_poly.area
+    if area > 0.0 and hull_area > 0.0:
+        density = density * area / hull_area
+    return [(hull, density)]
 
 
 class PhysicsWorld:
@@ -60,6 +126,7 @@ class PhysicsWorld:
         self._config = config
         self._space = pymunk.Space()
         self._space.gravity = (0.0, config.gravity)  # y 下向きなので +y が下（3.2）
+        self._space.collision_slop = COLLISION_SLOP  # めり込みを減らす（AC-007-2）
         self._bodies: dict[int, pymunk.Body] = {}
         self._next_id = 0
         self._pending_time = 0.0  # まだ進めていない時間（秒）。step で持ち越す
@@ -101,16 +168,19 @@ class PhysicsWorld:
         if vertices is None or len(vertices) < 3:
             raise ValueError("add_piece には頂点数が3以上の形状が必要です")
 
-        body = pymunk.Body()  # 質量・慣性モーメントは形状の密度から計算される
+        body = pymunk.Body()  # 質量・慣性モーメント・重心は衝突形状の密度から計算される
         body.position = (float(pose.x), float(pose.y))
         body.angle = math.radians(pose.angle_deg)
 
-        # 凸多角形への分解は T-039 以降で行う。ここでは頂点列から1つの多角形を作る
-        poly = pymunk.Poly(body, [(float(vx), float(vy)) for vx, vy in vertices])
-        poly.density = self._config.density  # 質量 = 面積 × density（AC-007-4）
-        poly.friction = self._config.friction  # AC-007-5
-        poly.elasticity = self._config.elasticity  # AC-007-5
-        self._space.add(body, poly)
+        # 凹形状を凸多角形に分解して衝突形状を作る（T-035、AC-005-9）
+        polys = []
+        for part, density in _convex_parts(vertices, self._config.density):
+            poly = pymunk.Poly(body, part)
+            poly.density = density  # 質量 = 面積 × density（AC-007-4）
+            poly.friction = self._config.friction  # AC-007-5
+            poly.elasticity = self._config.elasticity  # AC-007-5
+            polys.append(poly)
+        self._space.add(body, *polys)
 
         piece_id = self._next_id
         self._next_id += 1
