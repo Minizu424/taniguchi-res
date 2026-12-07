@@ -2,7 +2,13 @@
 
 T-078 では、撮影（CAMERA）・撮影画像の確認（REVIEW）・カメラ起動失敗（CAMERA_ERROR）の画面と、
 すべての画面に出すターンプレイヤー・勝利数の表示を描く。T-079 で選択（SELECT）の画面を追加した。
-ゲーム・勝敗の画面は T-080 以降で追加する。
+T-080 でゲーム画面（SCROLLING・AIMING・SIMULATING・RESULT の背景）を追加した。勝敗の表示は T-082 で追加する。
+
+ゲーム画面では、ワールド座標（design.md 3.2）の土台・床・オブジェクトを
+screen_y = world_y − view_top_y で画面に置く。GameView の held_piece・placed_pieces の Pose は
+ワールド座標として扱う（3.3 で Pose は重心のワールド座標と定義されているため）。
+オブジェクトは切り抜き画像を「重心の画面座標 − centroid_in_cutout」に置き、重心のまわりに
+angle_deg（右回りが正）だけ回して描く（D-10、3.3）。
 
 ボタンはゲーム画面座標の長方形として描き、クリックの判定（button_at）もゲーム画面座標で行う。
 ボタンが押されたときに呼ぶ GameController のメソッド名を Button.action に、引数を Button.args に持つ。
@@ -10,18 +16,21 @@ T-078 では、撮影（CAMERA）・撮影画像の確認（REVIEW）・カメ�
 Renderer はゲームのルール（判定・状態遷移）を持たず、GameView を描くだけである。
 
 対応REQ: REQ-001（AC-001-3）、REQ-002（AC-002-1〜AC-002-4, AC-002-7）、REQ-003（AC-003-1, AC-003-3）、
-REQ-004（AC-004-1〜AC-004-5）、
+REQ-004（AC-004-1〜AC-004-5）、REQ-005（AC-005-1）、REQ-006（AC-006-7, AC-006-13, AC-006-27）、
+REQ-008（AC-008-5, AC-008-11）、
 REQ-009（AC-009-3）、NFR-004（NFR-004-2）
 """
 
 from dataclasses import dataclass
 
 import numpy as np
-from PyQt5.QtCore import QRectF, Qt
+from PyQt5.QtCore import QPointF, QRectF, Qt
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPen
 
 from src.game import config
 from src.game.controller import GameState, GameView
+from src.shape.piece_shape import PieceShape
+from src.physics.world import Pose
 from src.ui.coords import LetterboxTransform
 
 BAR_COLOR = QColor(0, 0, 0)  # 余りの黒い帯（NFR-004-2）
@@ -35,6 +44,15 @@ BUTTON_COLOR = QColor(60, 110, 200)
 BUTTON_TEXT_COLOR = QColor(255, 255, 255)
 THUMBNAIL_CELL_COLOR = QColor(255, 255, 255)  # サムネイルの枠の背景
 THUMBNAIL_BORDER_COLOR = QColor(150, 150, 150)
+SKY_COLOR = QColor(215, 232, 245)  # ゲーム画面の背景
+BASE_COLOR = QColor(150, 105, 70)  # 土台
+BASE_EDGE_COLOR = QColor(95, 65, 40)
+FLOOR_COLOR = QColor(85, 95, 85)  # 床
+GAME_HEADER_COLOR = QColor(50, 50, 60, 150)  # ゲーム画面の上部の帯（オブジェクトが透けて見えるよう半透明）
+TIME_COLOR = QColor(255, 255, 255)  # 残り時間（通常）
+TIME_WARNING_COLOR = QColor(255, 70, 70)  # 残り時間（残り5秒以下。AC-006-27）
+
+GAME_STATES = (GameState.SCROLLING, GameState.AIMING, GameState.SIMULATING, GameState.RESULT)
 
 # 画面の配置（ゲーム画面座標。仮。requirements.md 4章の画面仕様が空欄のため）
 HEADER_RECT = QRectF(0, 0, config.SCREEN_W, 56)
@@ -174,6 +192,8 @@ class Renderer:
             self._draw_error(painter, view.message)
         elif view.state == GameState.SELECT:
             self._draw_thumbnails(painter, view.thumbnails)
+        elif view.state in GAME_STATES:
+            self._draw_world(painter, view)
         if view.state != GameState.CAMERA_ERROR:
             self._draw_message(painter, view.message)
         for button in buttons_for(view):
@@ -181,8 +201,9 @@ class Renderer:
         self._draw_header(painter, view)
 
     def _draw_header(self, painter: QPainter, view: GameView) -> None:
-        """ターンプレイヤーと両者の勝利数（AC-001-3, AC-009-3）。"""
-        painter.fillRect(HEADER_RECT, HEADER_COLOR)
+        """ターンプレイヤーと両者の勝利数（AC-001-3, AC-009-3）。ゲーム画面では残り時間も（AC-006-13）。"""
+        in_game = view.state in GAME_STATES
+        painter.fillRect(HEADER_RECT, GAME_HEADER_COLOR if in_game else HEADER_COLOR)
         painter.setPen(HEADER_TEXT_COLOR)
         painter.setFont(_font(28, bold=True))
         text_rect = HEADER_RECT.adjusted(24, 0, -24, 0)
@@ -192,6 +213,47 @@ class Renderer:
         wins_1, wins_2 = view.wins
         painter.drawText(text_rect, Qt.AlignRight | Qt.AlignVCenter,
                          f"勝利数  プレイヤー1: {wins_1}   プレイヤー2: {wins_2}")
+        if in_game and view.remaining_seconds is not None:
+            # 残り5秒以下は赤、それ以外は通常の色（AC-006-27）
+            painter.setPen(TIME_WARNING_COLOR if view.time_warning else TIME_COLOR)
+            painter.setFont(_font(34, bold=True))
+            painter.drawText(HEADER_RECT, Qt.AlignCenter, f"残り {view.remaining_seconds} 秒")
+
+    # --- ゲーム画面 ---
+
+    def _draw_world(self, painter: QPainter, view: GameView) -> None:
+        """土台・床・積まれたオブジェクト・落下前のオブジェクト（AC-005-1, AC-008-5, AC-008-11）。"""
+        painter.fillRect(QRectF(0, 0, config.SCREEN_W, config.SCREEN_H), SKY_COLOR)
+        top = view.view_top_y
+        physics = config.PHYSICS_CONFIG
+        # 床: 上面 floor_y から画面の下端まで、画面の幅全体（AC-008-5、D-07）
+        floor_screen_y = physics.floor_y - top
+        if floor_screen_y < config.SCREEN_H:
+            painter.fillRect(QRectF(0, floor_screen_y, config.SCREEN_W, config.SCREEN_H - floor_screen_y),
+                             FLOOR_COLOR)
+        # 土台（AC-008-11）
+        bx, by, bw, bh = physics.base_rect
+        painter.setPen(QPen(BASE_EDGE_COLOR, 2))
+        painter.setBrush(BASE_COLOR)
+        painter.drawRect(QRectF(bx, by - top, bw, bh))
+        painter.setBrush(Qt.NoBrush)
+        for shape, pose in view.placed_pieces:
+            self._draw_piece(painter, shape, pose, top)
+        if view.held_piece is not None:
+            shape, pose = view.held_piece
+            self._draw_piece(painter, shape, pose, top)
+
+    def _draw_piece(self, painter: QPainter, shape: PieceShape, pose: Pose, view_top_y: float) -> None:
+        """切り抜き画像を、重心がワールド座標 (pose.x, pose.y) に来るよう置き、重心のまわりに回して描く（D-10）。"""
+        qimage = bgr_to_qimage(shape.cutout)
+        cx, cy = shape.centroid_in_cutout
+        painter.save()
+        try:
+            painter.translate(pose.x, pose.y - view_top_y)
+            painter.rotate(pose.angle_deg)  # y が下向きの座標なので、正の角度で右回り
+            painter.drawImage(QPointF(-cx, -cy), qimage)
+        finally:
+            painter.restore()
 
     def _draw_image(self, painter: QPainter, image: np.ndarray | None) -> None:
         """カメラの映像（AC-002-1）または撮影画像（AC-002-2）を、縦横比を保って枠に収める。"""
