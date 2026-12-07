@@ -4,30 +4,37 @@ T-077 では、ウィンドウの骨組みを実装する。
 - QTimer で約60回/秒 controller.tick(dt) を呼ぶ（NFR-002）。
 - ウィンドウの大きさの変更・全画面表示で、ゲーム画面（1280×720）を縦横同じ倍率で
   ウィンドウに収まる最大の大きさに表示し、余りを黒く塗る（NFR-004-2）。
-各画面の描画（Renderer）と入力の中継は T-078 以降で追加する。
+T-078 では、各画面の描画を Renderer に任せ、ボタンのクリックを controller の対応する
+メソッドに中継する。落下前の操作（マウス・キー・ホイール）の中継は T-081 で追加する。
 
-対応REQ: NFR-004（NFR-004-1, NFR-004-2）、NFR-002
+対応REQ: NFR-004（NFR-004-1, NFR-004-2）、NFR-002、REQ-002（AC-002-2, AC-002-3, AC-002-7）
 """
 
-from PyQt5.QtCore import QElapsedTimer, QRectF, Qt, QTimer
-from PyQt5.QtGui import QColor, QPainter, QPen
+from PyQt5.QtCore import QElapsedTimer, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QPainter
 from PyQt5.QtWidgets import QMainWindow, QWidget
 
 from src.game import config
 from src.ui.coords import LetterboxTransform
+from src.ui.renderer import Renderer, button_at
 
 TICK_INTERVAL_MS = 16  # 約60回/秒
-BAR_COLOR = QColor(0, 0, 0)  # 余りの黒い帯（NFR-004-2）
-GAME_BACKGROUND_COLOR = QColor(235, 235, 235)  # ゲーム画面の背景
-GAME_FRAME_COLOR = QColor(120, 120, 120)  # ゲーム画面の枠
 
 
 class GameCanvas(QWidget):
-    """ゲーム画面を、ウィンドウの大きさに合わせて縦横同じ倍率で描くウィジェット。"""
+    """ゲーム画面を、ウィンドウの大きさに合わせて縦横同じ倍率で描くウィジェット。
 
-    def __init__(self, parent=None) -> None:
+    view_provider は描画する GameView を返す関数（controller.view）。
+    左クリックの位置はゲーム画面座標に換算して clicked で通知する。
+    """
+
+    clicked = pyqtSignal(float, float)  # ゲーム画面座標
+
+    def __init__(self, view_provider, parent=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self._view_provider = view_provider
+        self._renderer = Renderer()
 
     def transform(self) -> LetterboxTransform | None:
         """現在のウィジェットの大きさ（Qt の論理ピクセル）に対する座標の換算。大きさが0なら None。"""
@@ -36,28 +43,20 @@ class GameCanvas(QWidget):
         return LetterboxTransform(self.width(), self.height(), config.SCREEN_W, config.SCREEN_H)
 
     def paintEvent(self, event) -> None:
+        transform = self.transform()
+        if transform is None:
+            return
         painter = QPainter(self)
         try:
-            painter.fillRect(self.rect(), BAR_COLOR)
-            transform = self.transform()
-            if transform is None:
-                return
-            ox, oy = transform.offset
-            painter.translate(ox, oy)
-            painter.scale(transform.scale, transform.scale)
-            # ここから先はゲーム画面座標（1280×720）で描く
-            self.paint_game(painter)
+            self._renderer.draw(painter, self._view_provider(), transform)
         finally:
             painter.end()
 
-    def paint_game(self, painter: QPainter) -> None:
-        """ゲーム画面座標で描画する。T-077 では背景と枠だけを描く。"""
-        game_rect = QRectF(0, 0, config.SCREEN_W, config.SCREEN_H)
-        painter.fillRect(game_rect, GAME_BACKGROUND_COLOR)
-        pen = QPen(GAME_FRAME_COLOR)
-        pen.setWidthF(0)  # 拡大率によらず1ピクセルの線
-        painter.setPen(pen)
-        painter.drawRect(game_rect)
+    def mousePressEvent(self, event) -> None:
+        transform = self.transform()
+        if event.button() == Qt.LeftButton and transform is not None:
+            self.clicked.emit(*transform.to_game(event.x(), event.y()))
+        super().mousePressEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -69,7 +68,8 @@ class MainWindow(QMainWindow):
     def __init__(self, controller, parent=None) -> None:
         super().__init__(parent)
         self._controller = controller
-        self._canvas = GameCanvas(self)
+        self._canvas = GameCanvas(controller.view, self)
+        self._canvas.clicked.connect(self._on_click)
         self.setCentralWidget(self._canvas)
         self.resize(config.SCREEN_W, config.SCREEN_H)
 
@@ -85,6 +85,12 @@ class MainWindow(QMainWindow):
         dt = self._clock.restart() / 1000.0
         self._controller.tick(dt)
         self._canvas.update()
+
+    def _on_click(self, gx: float, gy: float) -> None:
+        """ボタンの上のクリックなら、対応する controller のメソッドを呼ぶ（撮影・撮り直し・確定・再試行）。"""
+        button = button_at(self._controller.view(), gx, gy)
+        if button is not None:
+            getattr(self._controller, button.action)()
 
     def keyPressEvent(self, event) -> None:
         # 全画面表示の切り替え（NFR-004-2 の全画面表示を行うため。キーの割り当ては要確認）
