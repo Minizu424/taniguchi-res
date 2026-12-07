@@ -4,7 +4,7 @@ T-062 で、画面の状態 GameState（design.md 5章）と、描画用のス�
 GameView（design.md 3.3）のデータ型を定義した。
 T-064 で、GameController の対戦の開始とカメラの失敗・再試行を、T-066 で撮影・確認・撮り直し・
 候補の作成を、T-068 で候補の選択・ターン開始時のスクロール・落下前の操作の中継を、T-070 で落下・
-静止・ターン交代を実装した。崩壊と勝敗・再対戦は T-072 以降で追加する。
+静止・ターン交代を、T-072 で崩壊と勝敗を実装した。再対戦は T-074 で追加する。
 
 対応REQ: REQ-001〜REQ-009
 """
@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 CAMERA_ERROR_MESSAGE = "カメラを起動できません。カメラの接続と使用の許可を確認して「再試行」を押してください"
 # 物体が1つも見つからないときのメッセージ（AC-003-3）。文言は仮
 NO_OBJECT_MESSAGE = "物体が見つかりません。無地の背景の上に物体を置いて撮り直してください"
+# 崩壊したときに勝敗と併せて出すメッセージ（AC-008-10。文言は tasks.md T-071 による）
+COLLAPSE_MESSAGE = "オブジェクトが床に落ちたため崩壊しました"
 
 
 class GameState(Enum):
@@ -72,7 +74,7 @@ class GameController:
     T-064 では、対戦の開始（start）、撮影画面のカメラ映像（tick）、カメラの失敗と再試行
     （retry_camera）を、T-066 では撮影（shoot）・確認（confirm_shot）・撮り直し（retake）を、
     T-068 では候補の選択（select_candidate）・スクロール・落下前の操作の中継を、T-070 では落下・静止・
-    ターン交代を実装する。
+    ターン交代を、T-072 では崩壊と勝敗を実装する。
 
     - カメラは start() で開き、開いたまま使う。開けないとき、または撮影画面で映像が取れなくなったとき
       CAMERA_ERROR に移る（AC-002-4）。
@@ -89,6 +91,8 @@ class GameController:
       で物理演算を再開する（AC-006-4, AC-006-14, AC-007-6）。
     - SIMULATING では物理演算を進め、静止したら freeze() してターンを交代し、次のターンの撮影画面に
       する（AC-001-2, AC-002-5, AC-007-6）。表示範囲は変えない（AC-006-23）。
+    - SIMULATING で床に触れたら、静止を待たずに崩壊とし、ターンプレイヤーを敗者として RESULT にする
+      （AC-008-1, AC-008-3, AC-008-8, AC-009-4）。RESULT では再対戦以外の操作を受け付けない（AC-008-4）。
     """
 
     def __init__(self, camera, extractor, world_factory: Callable, rng: random.Random, config) -> None:
@@ -110,6 +114,8 @@ class GameController:
         self._held_shape: PieceShape | None = None
         self._aim: AimController | None = None
         self._placed_shapes: dict[int, PieceShape] = {}  # add_piece の ID → 形状
+        self._winner: int | None = None
+        self._result_message: str | None = None
 
     # --- 対戦の開始 ---
 
@@ -136,8 +142,10 @@ class GameController:
                 self._drop_held_piece()
         elif self._state == GameState.SIMULATING:
             self._world.step(dt)
-            # 床との接触（崩壊）の判定は T-072 で追加する
-            if self._world.is_settled():
+            # 床との接触（崩壊）は静止を待たずに判定する。静止より優先する（AC-008-1, AC-008-8）
+            if self._world.has_floor_contact():
+                self._collapse()
+            elif self._world.is_settled():
                 self._finish_turn()
         elif self._state == GameState.CAMERA:
             frame = self._camera.read()
@@ -278,6 +286,16 @@ class GameController:
         self._message = None
         self._state = GameState.CAMERA
 
+    def _collapse(self) -> None:
+        """崩壊したとき、ターンプレイヤーを敗者・もう一方を勝者とし、勝者の勝利数を1増やして RESULT にする
+        （AC-008-3, AC-008-10, AC-009-4）。表示範囲は変えない（AC-008-10）。
+
+        RESULT の間は物理演算を進めず、崩壊を判定した時点の位置で表示する。
+        """
+        self._winner = self._turn.finish(self._turn.turn_player)
+        self._result_message = COLLAPSE_MESSAGE
+        self._state = GameState.RESULT
+
     def _placed_pieces(self) -> list[tuple[PieceShape, Pose]]:
         """物理演算中・積まれたオブジェクト（ワールド座標）。"""
         if self._world is None:
@@ -360,6 +378,6 @@ class GameController:
             placed_pieces=self._placed_pieces(),
             remaining_seconds=self._aim.remaining_seconds() if aiming else None,
             time_warning=self._aim.time_warning() if aiming else False,
-            winner=None,
-            result_message=None,
+            winner=self._winner if self._state == GameState.RESULT else None,
+            result_message=self._result_message if self._state == GameState.RESULT else None,
         )
