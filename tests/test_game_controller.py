@@ -2,16 +2,19 @@
 
 T-061: GameState（design.md 5章）・GameView（design.md 3.3）のデータ型と、
 GameController 用の偽物（tests/fakes.py）の動作を確認する。
+T-063: GameController 1: 対戦の開始とカメラの失敗・再試行。
 """
 
 import dataclasses
 import importlib
+import types
 import unittest
 
 import numpy as np
 
 from src.physics.world import Pose
 from src.shape.piece_shape import PieceShape
+from src.game import config
 from tests.fakes import FakeCamera, FakeExtractor, FakeWorld, FakeWorldFactory
 
 GAME_STATES = {
@@ -140,6 +143,157 @@ class TestFakes(unittest.TestCase):
         self.assertIsNot(first, second)
         self.assertIs(factory.last, second)
         self.assertTrue(second.is_settled())
+
+
+
+class FakeRng:
+    """random.Random の代わり。choice() は chosen を返し、渡された候補を記録する。"""
+
+    def __init__(self, chosen: int):
+        self.chosen = chosen
+        self.choice_args = []
+
+    def choice(self, seq):
+        self.choice_args.append(list(seq))
+        return self.chosen
+
+
+def make_frame() -> np.ndarray:
+    """カメラの1フレーム（BGR）。中身で区別できるよう一部に色を付ける。"""
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[100:200, 300:500] = (0, 128, 255)
+    return frame
+
+
+class ControllerTestCase(unittest.TestCase):
+    def make_controller(self, open_results=True, frame=None, chosen=1):
+        """偽物を注入した GameController を作る。偽物は属性 fakes から参照する。"""
+        GameController = load_controller_module().GameController
+        self.fakes = types.SimpleNamespace(
+            camera=FakeCamera(open_results=open_results, frame=frame),
+            extractor=FakeExtractor(),
+            world_factory=FakeWorldFactory(),
+            rng=FakeRng(chosen),
+        )
+        return GameController(self.fakes.camera, self.fakes.extractor,
+                              self.fakes.world_factory, self.fakes.rng, config)
+
+    def state(self, name: str):
+        return getattr(load_controller_module().GameState, name)
+
+
+class TestStartAndCamera(ControllerTestCase):
+    """T-063: 対戦の開始とカメラの失敗・再試行。"""
+
+    def test_req_001_start_opens_camera_and_turn_player_is_rng_choice(self):
+        """REQ-001 AC-001-1, REQ-002 AC-002-5: start() でカメラが開けば CAMERA、turn_player は rng.choice([1, 2])。"""
+        for chosen in (1, 2):
+            with self.subTest(chosen=chosen):
+                controller = self.make_controller(frame=make_frame(), chosen=chosen)
+                controller.start()
+                view = controller.view()
+                self.assertEqual(view.state, self.state("CAMERA"))
+                self.assertEqual(view.turn_player, chosen)
+                self.assertEqual(self.fakes.rng.choice_args, [[1, 2]])
+                self.assertGreaterEqual(self.fakes.camera.open_calls, 1)
+
+    def test_req_002_tick_in_camera_puts_frame_in_preview(self):
+        """REQ-002 AC-002-1: CAMERA で tick すると view().preview_frame にカメラの画像が入る。"""
+        frame = make_frame()
+        controller = self.make_controller(frame=frame)
+        controller.start()
+        controller.tick(1 / 60)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA"))
+        self.assertIsNotNone(view.preview_frame)
+        np.testing.assert_array_equal(view.preview_frame, frame)
+
+        # 次のフレームに変われば表示も変わる（リアルタイムの表示）
+        next_frame = np.full((720, 1280, 3), 200, dtype=np.uint8)
+        self.fakes.camera.frame = next_frame
+        controller.tick(1 / 60)
+        np.testing.assert_array_equal(controller.view().preview_frame, next_frame)
+
+    def test_req_002_start_without_camera_goes_to_camera_error_with_message(self):
+        """REQ-002 AC-002-4: カメラが開けなければ CAMERA_ERROR になり、message がある。"""
+        controller = self.make_controller(open_results=False, frame=make_frame(), chosen=2)
+        controller.start()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA_ERROR"))
+        self.assertIsInstance(view.message, str)
+        self.assertTrue(view.message)
+        self.assertEqual(view.turn_player, 2)
+
+    def test_req_002_read_none_in_camera_goes_to_camera_error(self):
+        """REQ-002 AC-002-4: CAMERA 中に read() が None になったら CAMERA_ERROR になる。"""
+        controller = self.make_controller(frame=make_frame())
+        controller.start()
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("CAMERA"))
+        self.fakes.camera.frame = None
+        controller.tick(1 / 60)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA_ERROR"))
+        self.assertTrue(view.message)
+
+    def test_req_002_retry_camera_success_goes_to_camera(self):
+        """REQ-002 AC-002-7: CAMERA_ERROR で retry_camera() が成功すれば CAMERA になる。"""
+        frame = make_frame()
+        controller = self.make_controller(open_results=[False, True], frame=frame)
+        controller.start()
+        self.assertEqual(controller.view().state, self.state("CAMERA_ERROR"))
+        controller.retry_camera()
+        self.assertEqual(controller.view().state, self.state("CAMERA"))
+        controller.tick(1 / 60)
+        np.testing.assert_array_equal(controller.view().preview_frame, frame)
+
+    def test_req_002_retry_camera_failure_stays_camera_error(self):
+        """REQ-002 AC-002-7: CAMERA_ERROR で retry_camera() が失敗すれば CAMERA_ERROR のまま。"""
+        controller = self.make_controller(open_results=[False, False, False], frame=make_frame())
+        controller.start()
+        controller.retry_camera()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA_ERROR"))
+        self.assertTrue(view.message)
+        controller.retry_camera()
+        self.assertEqual(controller.view().state, self.state("CAMERA_ERROR"))
+        self.assertEqual(self.fakes.camera.open_calls, 3)
+
+
+    def test_req_002_retry_camera_keeps_turn_player(self):
+        """REQ-002 AC-002-8: CAMERA_ERROR の表示中と retry_camera() の前後で turn_player が変わらない（1ターン目）。"""
+        for chosen in (1, 2):
+            with self.subTest(chosen=chosen):
+                controller = self.make_controller(open_results=[False, False, True], frame=make_frame(),
+                                                  chosen=chosen)
+                controller.start()
+                self.assertEqual(controller.view().turn_player, chosen)
+                controller.tick(1 / 60)  # 表示中
+                self.assertEqual(controller.view().turn_player, chosen)
+                controller.retry_camera()  # 失敗
+                self.assertEqual(controller.view().state, self.state("CAMERA_ERROR"))
+                self.assertEqual(controller.view().turn_player, chosen)
+                controller.retry_camera()  # 成功
+                self.assertEqual(controller.view().state, self.state("CAMERA"))
+                self.assertEqual(controller.view().turn_player, chosen)
+                self.assertEqual(self.fakes.rng.choice_args, [[1, 2]])  # 先攻を決め直さない
+
+    def test_req_001_view_has_turn_player_in_camera_and_camera_error(self):
+        """REQ-001 AC-001-3: CAMERA・CAMERA_ERROR の view() に turn_player（1 または 2）が入っている。"""
+        for chosen in (1, 2):
+            with self.subTest(chosen=chosen):
+                controller = self.make_controller(frame=make_frame(), chosen=chosen)
+                controller.start()
+                controller.tick(1 / 60)
+                view = controller.view()
+                self.assertEqual(view.state, self.state("CAMERA"))
+                self.assertEqual(view.turn_player, chosen)
+
+                self.fakes.camera.frame = None
+                controller.tick(1 / 60)
+                view = controller.view()
+                self.assertEqual(view.state, self.state("CAMERA_ERROR"))
+                self.assertEqual(view.turn_player, chosen)
 
 
 if __name__ == "__main__":
