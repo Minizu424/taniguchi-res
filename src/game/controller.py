@@ -3,7 +3,8 @@
 T-062 で、画面の状態 GameState（design.md 5章）と、描画用のスナップショット
 GameView（design.md 3.3）のデータ型を定義した。
 T-064 で、GameController の対戦の開始とカメラの失敗・再試行を、T-066 で撮影・確認・撮り直し・
-候補の作成を実装した。選択・落下・判定・再対戦は T-068 以降で追加する。
+候補の作成を、T-068 で候補の選択・ターン開始時のスクロール・落下前の操作の中継を実装した。
+落下・判定・ターン交代・再対戦は T-070 以降で追加する。
 
 対応REQ: REQ-001〜REQ-009
 """
@@ -17,6 +18,8 @@ from typing import Callable
 import numpy as np
 
 from src.physics.world import Pose
+from src.game.aim import AimController
+from src.game.scroll import ViewScroller
 from src.game.turn import TurnManager
 from src.shape.piece_shape import PieceShape, build_piece_shape, make_thumbnail
 from src.vision.extraction import normalize_capture
@@ -67,7 +70,8 @@ class GameController:
 
     Camera・Extractor・world_factory・rng はコンストラクタで受け取る（design.md 9章 D-04）。
     T-064 では、対戦の開始（start）、撮影画面のカメラ映像（tick）、カメラの失敗と再試行
-    （retry_camera）を、T-066 では撮影（shoot）・確認（confirm_shot）・撮り直し（retake）を実装する。
+    （retry_camera）を、T-066 では撮影（shoot）・確認（confirm_shot）・撮り直し（retake）を、
+    T-068 では候補の選択（select_candidate）・スクロール・落下前の操作の中継を実装する。
 
     - カメラは start() で開き、開いたまま使う。開けないとき、または撮影画面で映像が取れなくなったとき
       CAMERA_ERROR に移る（AC-002-4）。
@@ -76,6 +80,10 @@ class GameController:
     - 確定（confirm_shot）では Extractor → build_piece_shape → make_thumbnail で候補を作る。候補が1つでも
       SELECT にする（AC-004-3）。候補が0個、または抽出で予期しない例外が出たときは、メッセージを出して
       同じターンの撮影画面に戻る（AC-003-3、6章）。
+    - 候補を選ぶと AimController を作り、タワーとの余白が足りなければ SCROLLING で表示範囲を上へ動かして
+      から AIMING にする（AC-006-9, AC-006-24）。スクロール中は操作を無視し、計時しない（AC-006-28）。
+    - 落下前のオブジェクトの位置は、AimController ではゲーム画面座標、GameView ではワールド座標
+      （world_y = screen_y + view_top_y。design.md 3.2・3.3）で扱う。
     """
 
     def __init__(self, camera, extractor, world_factory: Callable, rng: random.Random, config) -> None:
@@ -91,12 +99,19 @@ class GameController:
         self._shot_image: np.ndarray | None = None  # 確認中の撮影画像（正規化済み）
         self._candidate_shapes: list[PieceShape] = []  # 選択画面の候補（このターンに撮影したものだけ）
         self._thumbnails: list[np.ndarray] = []
+        self._world = None  # PhysicsWorld（start で作る）
+        self._view_top_y = 0.0  # 表示範囲の上端のワールド y（design.md 3.2）
+        self._scroller = ViewScroller(config.MIN_GAP, config.SCROLL_SECONDS)
+        self._held_shape: PieceShape | None = None
+        self._aim: AimController | None = None
 
     # --- 対戦の開始 ---
 
     def start(self) -> None:
         """アプリ起動時に呼ぶ。先攻を rng.choice([1, 2]) で決め、撮影画面を開く（AC-001-1, AC-002-5）。"""
         self._turn.start_match()
+        self._world = self._world_factory()
+        self._view_top_y = 0.0
         self._started = True
         self._open_camera()
 
@@ -106,7 +121,14 @@ class GameController:
         """毎フレーム M5 が呼ぶ。撮影画面ではカメラの最新の映像を取り込む（AC-002-1）。"""
         if not self._started:
             return
-        if self._state == GameState.CAMERA:
+        if self._state == GameState.SCROLLING:
+            self._view_top_y = self._scroller.update(dt)
+            if not self._scroller.is_scrolling():
+                self._state = GameState.AIMING  # 計時は AIMING の最初の update から（AC-006-13）
+        elif self._state == GameState.AIMING:
+            # 落下（落下操作・時間切れ）の処理は T-070 で追加する
+            self._aim.update(dt)
+        elif self._state == GameState.CAMERA:
             frame = self._camera.read()
             if frame is None:
                 logger.warning("カメラの映像を取得できません")
@@ -159,6 +181,72 @@ class GameController:
         self._thumbnails = [make_thumbnail(shape) for shape in shapes]
         self._message = None
         self._state = GameState.SELECT
+
+    # --- 候補の選択とスクロール ---
+
+    def select_candidate(self, index: int) -> None:
+        """SELECT のとき、index 番目の候補を落下前のオブジェクトにする（AC-004-2, AC-005-1）。
+
+        タワーの最上部との余白が MIN_GAP 未満なら SCROLLING、それ以外は AIMING にする（AC-006-9）。
+        ほかの状態では無視する。
+
+        Raises:
+            ValueError: SELECT のとき、index が候補の範囲外。
+        """
+        if self._state != GameState.SELECT:
+            return
+        if isinstance(index, bool) or not 0 <= index < len(self._candidate_shapes):
+            raise ValueError(f"index は 0〜{len(self._candidate_shapes) - 1}: {index!r}")
+        shape = self._candidate_shapes[index]
+        self._discard_shot()  # このターンのほかの候補は使わない（AC-002-6）
+        self._held_shape = shape
+        drop_y = float(self._config.DROP_CENTROID_SCREEN_Y)
+        self._aim = AimController(shape, drop_y, self._config)
+        piece_bottom_offset = float(np.max(shape.vertices[:, 1]))  # 角度0の重心から下端まで
+        target = self._scroller.plan(self._view_top_y, self._world.tower_top_y(), piece_bottom_offset, drop_y)
+        if target != self._view_top_y:
+            self._scroller.start(self._view_top_y, target)
+            self._state = GameState.SCROLLING
+        else:
+            self._state = GameState.AIMING
+
+    # --- 落下前の操作（AIMING のときだけ AimController に中継する。AC-006-28） ---
+
+    def drag_start(self, x: float, y: float) -> None:
+        if self._state == GameState.AIMING:
+            self._aim.drag_start(x, y)
+
+    def drag_move(self, x: float, y: float) -> None:
+        if self._state == GameState.AIMING:
+            self._aim.drag_move(x, y)
+
+    def drag_end(self) -> None:
+        if self._state == GameState.AIMING:
+            self._aim.drag_end()
+
+    def key_move(self, direction: int, is_repeat: bool) -> None:
+        if self._state == GameState.AIMING:
+            self._aim.key_move(direction, is_repeat)
+
+    def rotate_key(self, direction: int, pressed: bool, is_repeat: bool) -> None:
+        if self._state == GameState.AIMING:
+            self._aim.rotate_key(direction, pressed, is_repeat)
+
+    def wheel(self, angle_delta_y: int) -> None:
+        if self._state == GameState.AIMING:
+            self._aim.wheel(angle_delta_y)
+
+    def drop(self) -> None:
+        """落下操作（AC-006-4）。次の tick で落下する（落下の処理は T-070 で追加する）。"""
+        if self._state == GameState.AIMING:
+            self._aim.request_drop()
+
+    def _held_piece_world(self) -> tuple[PieceShape, Pose] | None:
+        """落下前のオブジェクトを、ワールド座標の Pose で返す（design.md 3.2）。"""
+        if self._state not in (GameState.SCROLLING, GameState.AIMING) or self._aim is None:
+            return None
+        screen = self._aim.pose()
+        return self._held_shape, Pose(screen.x, screen.y + self._view_top_y, screen.angle_deg)
 
     def _make_candidate_shapes(self, image: np.ndarray) -> list[PieceShape]:
         """Extractor で候補を抽出し、ゲーム内形状にする。抽出の例外はログに出して候補0個として扱う（6章）。
@@ -215,6 +303,7 @@ class GameController:
 
     def view(self) -> GameView:
         """描画用のスナップショット（design.md 3.3）。ターンプレイヤーは常に入れる（AC-001-3）。"""
+        aiming = self._state == GameState.AIMING
         return GameView(
             state=self._state,
             turn_player=self._turn.turn_player,
@@ -223,11 +312,11 @@ class GameController:
             shot_image=self._shot_image if self._state == GameState.REVIEW else None,
             thumbnails=list(self._thumbnails) if self._state == GameState.SELECT else [],
             message=self._message,
-            view_top_y=0.0,
-            held_piece=None,
+            view_top_y=self._view_top_y,
+            held_piece=self._held_piece_world(),
             placed_pieces=[],
-            remaining_seconds=None,
-            time_warning=False,
+            remaining_seconds=self._aim.remaining_seconds() if aiming else None,
+            time_warning=self._aim.time_warning() if aiming else False,
             winner=None,
             result_message=None,
         )
