@@ -4,6 +4,7 @@
 - T-032: 重力・土台・床・オブジェクトの追加（PhysicsWorld）
 - T-034: 凹形状の衝突・押されたオブジェクトの移動・質量と材質
 - T-036: 床との接触の判定（has_floor_contact）
+- T-038: 静止の判定（is_settled）と休止
 """
 
 import importlib
@@ -361,20 +362,22 @@ POSITION_MATCH_TOL = 1e-6  # 内部の物体と poses() の ID を位置で対�
 
 
 def inspect_physics_internals(world):
-    """PhysicsWorld の内部の pymunk オブジェクトを読み出す（T-034 (4)(5)、案B）。
+    """PhysicsWorld の内部の pymunk オブジェクトを読み出す（T-034 (4)(5)、T-038 (3)、案B）。
 
-    DES-009 の公開インタフェースには質量・摩擦係数・反発係数を読み出す方法がないため、
-    テストで内部（pymunk の空間）を参照するのはこの関数1か所だけにする。
-    内部の実装が変わったときは、この関数だけを直す。
+    DES-009 の公開インタフェースには質量・摩擦係数・反発係数・休止（スリープ）の
+    有無を読み出す方法がないため、テストで内部（pymunk の空間）を参照するのは
+    この関数1か所だけにする。内部の実装が変わったときは、この関数だけを直す。
 
     戻り値:
       pieces: 動く物体ごとの dict のリスト
         - position: (x, y) 重心のワールド座標（poses() と対応づけるため）
         - mass: 質量
         - materials: 物体が持つ全衝突形状の (摩擦係数, 反発係数) のリスト
+        - sleeping: 休止中かどうか（T-038）
       static_shapes: 静的な衝突形状（土台・床）ごとの dict のリスト
         - bbox: (x_min, y_min, x_max, y_max) ワールド座標
         - material: (摩擦係数, 反発係数)
+      sleep_time_threshold: 休止するまでの時間（秒）。pymunk の既定値は無限大（休止しない）（T-038）
     """
     import pymunk
 
@@ -390,6 +393,7 @@ def inspect_physics_internals(world):
                 "materials": [
                     (float(s.friction), float(s.elasticity)) for s in body.shapes
                 ],
+                "sleeping": bool(body.is_sleeping),
             }
         )
     static_shapes = []
@@ -403,7 +407,11 @@ def inspect_physics_internals(world):
                 "material": (float(shape.friction), float(shape.elasticity)),
             }
         )
-    return {"pieces": pieces, "static_shapes": static_shapes}
+    return {
+        "pieces": pieces,
+        "static_shapes": static_shapes,
+        "sleep_time_threshold": float(space.sleep_time_threshold),
+    }
 
 
 class TestPhysicsWorldCollision(unittest.TestCase):
@@ -795,6 +803,132 @@ class TestPhysicsWorldFloorContact(unittest.TestCase):
         self.world.add_piece(pending_shape, pending_pose)
         self.world.step(0.5)
         self.assertTrue(self.world.has_floor_contact())
+
+
+# ---- T-038 のテスト用の補助 ----
+
+SETTLE_DT = 1 / 60  # 静止の判定を調べながら進めるときの刻み（秒。画面の1フレーム相当）
+SETTLE_DURATION = 2.0  # 静止の継続時間（AC-008-2）
+BEFORE_DURATION = 1.9  # 継続時間の直前（この時点ではまだ False）
+AFTER_DURATION = 2.1  # 継続時間の直後（この時点では True）
+BUMP_AT = 1.5  # 計時中に別のオブジェクトをぶつける時点（継続時間、AC-008-7）
+BUMP_DROP_GAP_PX = 20.0  # ぶつけるオブジェクトを、止まっている正方形の上面からどれだけ上で放すか（px）
+SETTLE_WAIT_MAX = 5.0  # ぶつけた後、再び静止して True になるまで待つ上限（秒）
+DROP_SETTLE_WAIT_MAX = 5.0  # 高い所から落とした正方形が静止して True になるまで待つ上限（秒）
+SLEEP_WAIT_MAX = 10.0  # 静止した正方形が休止するまで待つ上限（秒。NFR-003-1 の10秒）
+RESTING_Y = 550.0 - HALF  # 土台の上面に載った正方形の重心 y
+
+
+def steps_for(seconds):
+    """seconds 秒を SETTLE_DT 刻みで進めるときの回数。"""
+    return round(seconds / SETTLE_DT)
+
+
+def sleeping_states(world):
+    """動く物体ごとの休止中かどうか（bool）のリスト。内部の参照は inspect_physics_internals に任せる。"""
+    return [p["sleeping"] for p in inspect_physics_internals(world)["pieces"]]
+
+
+class TestPhysicsWorldSettle(unittest.TestCase):
+    """T-038: 静止の判定 is_settled と休止（DES-009、REQ-008 AC-008-2, AC-008-7、REQ-007 AC-007-7）。
+
+    時間はシミュレーション時間（step に渡した dt の合計）で数える。
+    「土台の上で止まった正方形」は、重心を土台の上面にちょうど載る位置（下端 y 550）に置いて作る。
+    置いた直後から速度・角速度が閾値以下になるので、継続時間の計時は時刻0付近から始まる。
+    """
+
+    def setUp(self):
+        self.world_mod = load_world()
+        self.config = self.world_mod.PhysicsConfig()
+        self.world = self.world_mod.PhysicsWorld(self.config)
+
+    def add_square(self, x, y):
+        return self.world.add_piece(
+            make_polygon_shape(rect_vertices(SQUARE_SIDE, SQUARE_SIDE)),
+            self.world_mod.Pose(x, y, 0.0),
+        )
+
+    def step_and_assert_not_settled(self, seconds):
+        """SETTLE_DT 刻みで seconds 秒進め、その間ずっと is_settled が False であることを確認する。"""
+        for i in range(steps_for(seconds)):
+            self.world.step(SETTLE_DT)
+            self.assertFalse(
+                self.world.is_settled(), f"{(i + 1) * SETTLE_DT:.3f} 秒進めた時点で True になった"
+            )
+
+    def step_until_settled(self, max_seconds):
+        """SETTLE_DT 刻みで最大 max_seconds 秒進め、is_settled が True になったら進めた秒数を返す。"""
+        for i in range(steps_for(max_seconds)):
+            self.world.step(SETTLE_DT)
+            if self.world.is_settled():
+                return (i + 1) * SETTLE_DT
+        self.fail(f"{max_seconds} 秒進めても is_settled が True にならない")
+
+    # (1) AC-008-2
+    def test_req_008_resting_square_is_not_settled_before_2_seconds(self):
+        """REQ-008 AC-008-2: 土台の上で止まった正方形は、静止の状態が2秒続く前（1.9秒まで）は False。"""
+        self.add_square(640.0, RESTING_Y)
+        self.assertFalse(self.world.is_settled())  # step する前（継続時間0）
+        self.step_and_assert_not_settled(BEFORE_DURATION)
+
+    def test_req_008_resting_square_is_settled_after_2_seconds(self):
+        """REQ-008 AC-008-2: 土台の上で止まった正方形は、静止の状態が2秒続いた後（2.1秒）は True。
+        その間、正方形は土台の上面から動いていない（静止の状態が続いている）。"""
+        piece_id = self.add_square(640.0, RESTING_Y)
+        self.step_and_assert_not_settled(BEFORE_DURATION)
+        for _ in range(steps_for(AFTER_DURATION - BEFORE_DURATION)):
+            self.world.step(SETTLE_DT)
+        self.assertTrue(self.world.is_settled())
+        pose = self.world.poses()[piece_id]
+        self.assertAlmostEqual(pose.x, 640.0, delta=STILL_TOL_PX)
+        self.assertAlmostEqual(pose.y, RESTING_Y, delta=STILL_TOL_PX)
+
+    def test_req_008_dropped_square_is_not_settled_while_falling_and_settles_later(self):
+        """REQ-008 AC-008-2: 高い所から落とした正方形は、落下中・着地直後（落とした後2秒まで）は False で、
+        土台の上で止まって2秒経つと True になる。"""
+        piece_id = self.add_square(640.0, 400.0)
+        # 落下・着地に0.5秒ほどかかるので、落とした後2秒の時点では静止の状態がまだ2秒続いていない
+        self.step_and_assert_not_settled(SETTLE_DURATION)
+        self.step_until_settled(DROP_SETTLE_WAIT_MAX)
+        self.assertAlmostEqual(self.world.poses()[piece_id].y, RESTING_Y, delta=REST_TOL_PX)
+
+    # (2) AC-008-7
+    def test_req_008_bump_during_settle_count_restarts_timer(self):
+        """REQ-008 AC-008-7: 継続時間が1.5秒の時点で、止まっている正方形の上に別の正方形を落として
+        ぶつけると、計時が0からやり直しになり、ぶつけてから2秒経つまで False。その後、再び静止すると True。"""
+        bottom_id = self.add_square(640.0, RESTING_Y)
+        self.step_and_assert_not_settled(BUMP_AT)
+
+        # 止まっている正方形の上面から 20px 上で別の正方形を放す（落下してぶつかる）
+        top_y = RESTING_Y - SQUARE_SIDE - BUMP_DROP_GAP_PX
+        top_id = self.add_square(640.0, top_y)
+        # 計時がやり直しにならなければ、ぶつけてから 0.5 秒後（継続時間2.0秒）に True になってしまう
+        self.step_and_assert_not_settled(SETTLE_DURATION)
+
+        # 再び静止すれば True になる（いつまでも False のままではない）
+        self.step_until_settled(SETTLE_WAIT_MAX)
+        poses = self.world.poses()
+        # ぶつけた正方形は下の正方形の上に載っている（ぶつかった）
+        self.assertAlmostEqual(poses[top_id].y, RESTING_Y - SQUARE_SIDE, delta=REST_TOL_PX)
+        self.assertAlmostEqual(poses[bottom_id].y, RESTING_Y, delta=REST_TOL_PX)
+
+    # (3) AC-007-7
+    def test_req_007_sleep_is_enabled(self):
+        """REQ-007 AC-007-7: 休止（スリープ）機能が有効（休止するまでの時間が有限の正の値）。"""
+        threshold = inspect_physics_internals(self.world)["sleep_time_threshold"]
+        self.assertGreater(threshold, 0.0)
+        self.assertLess(threshold, float("inf"))
+
+    def test_req_007_resting_square_falls_asleep(self):
+        """REQ-007 AC-007-7: 土台の上で止まった正方形は、10秒以内に休止する。"""
+        self.add_square(640.0, RESTING_Y)
+        for _ in range(steps_for(SLEEP_WAIT_MAX)):
+            self.world.step(SETTLE_DT)
+            if all(sleeping_states(self.world)):
+                break
+        sleeping = sleeping_states(self.world)
+        self.assertEqual(len(sleeping), 1)
+        self.assertTrue(all(sleeping), f"{SLEEP_WAIT_MAX} 秒進めても休止しない")
 
 
 if __name__ == "__main__":
