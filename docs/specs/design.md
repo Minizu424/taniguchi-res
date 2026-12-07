@@ -1,9 +1,9 @@
 # 設計書: 〈アプリ名〉
 
-- バージョン: v0.4
+- バージョン: v0.5
 - 対応する要求仕様書: docs/specs/requirements.md v1.0
 
-> 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk の使用を想定しているが、AGENTS.md の「使ってよいライブラリ」に含まれないため、**採用には人間の確認が必要**である（9章 D-01）。
+> 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk を使う（採用は確定済み。9章 D-01）。
 
 ## 1. 全体構成（モジュール構成図）
 
@@ -43,7 +43,7 @@
 |------------------------|------|--------|------------------|
 | M1 vision（`src/vision/camera.py`, `src/vision/extraction.py`） | PC 内蔵カメラの起動・映像取得・再試行。撮影画像からの物体領域の抽出（YOLO を優先し、検出がなければ従来手法）。切り抜き画像の作成 | | OpenCV（cv2, cv2.dnn）、NumPy、`models/yolov8n-seg.onnx` |
 | M2 shape（`src/shape/piece_shape.py`） | 輪郭からゲーム内形状（頂点列）を作る。頂点数の上限（300）への間引き、基準倍率による拡大・縮小、面積・長さの制限。選択画面用のサムネイル作成 | | NumPy、OpenCV（cv2.resize などの画像操作のみ） |
-| M3 physics（`src/physics/world.py`） | 重力・衝突の2D物理演算。凹形状の衝突（凸多角形への分解）、物理演算の停止・再開、床との接触（崩壊）の判定、静止の判定、タワーの最上部の高さ | 本田 | pymunk（要確認、D-01）、NumPy、M2 の `PieceShape`（データ型のみ） |
+| M3 physics（`src/physics/world.py`, `src/physics/layout.py`） | 重力・衝突の2D物理演算。凹形状の衝突（凸多角形への分解）、物理演算の停止・再開、床との接触（崩壊）の判定、静止の判定、タワーの最上部の高さ | 本田 | pymunk（D-01）、NumPy、M2 の `PieceShape`（データ型のみ）、Python 標準ライブラリ（json, math, numbers など） |
 | M4 game（`src/game/controller.py`, `src/game/turn.py`, `src/game/aim.py`, `src/game/scroll.py`, `src/game/config.py`） | 画面の状態遷移、先攻の決定・ターン交代・勝利数、落下前の位置・角度の操作と制限時間、表示範囲のスクロール。定数（暫定値・試遊で決める値）の一元管理 | | M1・M2・M3 の公開インタフェース、Python 標準ライブラリ（random, math, dataclasses, enum）。**PyQt5 には依存しない** |
 | M5 ui（`src/ui/main_window.py`, `src/ui/renderer.py`, `src/ui/coords.py`, `src/main.py`） | ウィンドウ・各画面の表示、入力イベントの受け取りとゲーム画面座標への換算、表示倍率の計算と黒い帯、毎フレームの `tick` 呼び出し | | PyQt5、NumPy、M4 の公開インタフェース（`GameController` と `GameView`） |
 
@@ -246,6 +246,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
   - `tower_top_y() -> float` … 土台より上の全オブジェクトのうち最も高い点のワールド y。オブジェクトがなければ土台の上面
   - `clear() -> None` … 全オブジェクトを取り除く（土台・床は残す）
 - 入力 / 出力: 上記のとおり。座標はワールド座標（3.2）。
+- データ型の置き場所: `Pose` と `PhysicsConfig` は `src/physics/world.py` で定義する（M3 が M4 に依存しないため）。
 - 事前条件 / 事後条件:
   - オブジェクトは凸多角形に分解して衝突形状を作り、凹みを埋めない（AC-005-9）。
   - 質量は面積×`density`、摩擦・反発は全オブジェクトと土台で共通（AC-007-4, AC-007-5）。
@@ -260,8 +261,9 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 ### DES-010: `load_layout(path: str) -> list[tuple[PieceShape, Pose]]`（`src/physics/layout.py`）
 - 入力 / 出力: NFR-003 のテスト用の配置ファイル（JSON）を読み、積まれた状態のオブジェクトと、最後に落とす1個を返す（最後の要素が落とす1個）。
 - ファイル形式: `{"pieces": [{"vertices": [[x, y], ...], "x": 640.0, "y": 500.0, "angle_deg": 0.0}, ...]}`。頂点は重心を原点とした px。最後の要素が落とすオブジェクト。置き場所は `tests/data/layouts/`（5種類、NFR-003-1 の (1)〜(5)）。
+- `PieceShape` の作り方: JSON には頂点しかないため、`vertices` 以外の項目は次のようにする。`area`（面積の絶対値）と `length`（任意の2頂点間の距離の最大値）は M3 の中で頂点から計算する。頂点はすでに px なので `scale = 1.0`、切り抜き画像はないので `cutout` は空の画像（形状 (1, 1, 4) の `uint8`、すべて0）、`centroid_in_cutout = (0.0, 0.0)` とする。
 - 事前条件 / 事後条件: 各オブジェクトの頂点数は3以上。
-- 例外: 形式が違えば `ValueError`。
+- 例外: 形式が違えば `ValueError`。ファイルが存在しない場合は `FileNotFoundError`（形式の誤りではないため）。
 - 担当者: 本田
 - 対応REQ: NFR-003
 
@@ -421,7 +423,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 ## 9. 設計判断の記録
 | 論点 | 採用案 | 却下案 | 理由 |
 |------|--------|--------|------|
-| D-01 物理エンジン | pymunk（Chipmunk2D の Python 版）。**AGENTS.md の範囲外のため人間の確認が必要** | 自作の物理演算 / Box2D（pybox2d） | 凸多角形の衝突・摩擦・休止（スリープ）機能を備え、Windows/macOS で pip から導入できる。自作は凹形状の安定した衝突の実装が難しい。pybox2d は新しい Python 向けの配布が不安定 |
+| D-01 物理エンジン | pymunk（Chipmunk2D の Python 版）。人間の確認を経て採用が確定し、AGENTS.md の「使ってよいライブラリ」に追加した | 自作の物理演算 / Box2D（pybox2d） | 凸多角形の衝突・摩擦・休止（スリープ）機能を備え、Windows/macOS で pip から導入できる。自作は凹形状の安定した衝突の実装が難しい。pybox2d は新しい Python 向けの配布が不安定 |
 | D-02 GUI ライブラリ | PyQt5 | pygame / tkinter | AGENTS.md の例にある。ホイールの回転量（angleDelta、1目盛り＝120）とキーリピートの判別（isAutoRepeat）、ウィンドウの拡大・縮小を標準で扱え、AC-006-11・AC-006-20・NFR-004 と相性がよい |
 | D-03 ゲームの処理と画面の分離 | M4（ルール・状態）は PyQt5 に依存せず、M5 は描画と入力の中継だけを行う | 画面のクラスにルールを書く | M4 を自動テストでき、M5 の完成を待たずに開発できる |
 | D-04 依存の注入 | `GameController` に `Camera`・`Extractor`・`world_factory`・`rng` をコンストラクタで渡す | `GameController` の中で生成する | テストで偽物に差し替えられるため |
@@ -441,3 +443,4 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 | v0.2 | 2026-12-02 | DES-013 に `piece_bottom_offset` の定義（重心から下端までの距離、下向きが正）と余白の式を追加 |
 | v0.3 | 2026-12-06 | 「重心」を多角形の面としての重心と定義（D-12 を追加）。3.3 の `PieceShape.vertices` と DES-007 の手順5に明記 |
 | v0.4 | 2026-12-06 | 3.3 の `PieceShape.centroid_in_cutout` と DES-007 の手順5に、切り抜き画像の左上を原点とした重心の位置（px）であることを明記。輪郭との重なりの誤差は 1px + 0.5×scale |
+| v0.5 | 2026-12-07 | M3 の実装に合わせて更新。2章の M3 のファイルに `src/physics/layout.py`、依存してよいものに Python 標準ライブラリ（json, math, numbers など）を追加。DES-010 に、JSON の頂点から作る `PieceShape` のほかの項目（area・length は M3 で計算、scale = 1.0、cutout は空の画像 (1, 1, 4)、centroid_in_cutout = (0.0, 0.0)）を追記。D-01（pymunk）の採用が確定したことを反映し、冒頭の前提と2章の「要確認」も合わせて直した。DES-010 の例外にファイルが存在しない場合の `FileNotFoundError` を追記。DES-009 に `Pose`・`PhysicsConfig` を `src/physics/world.py` で定義することを追記 |
