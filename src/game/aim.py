@@ -1,10 +1,11 @@
 """落下前の位置・角度の操作（DES-012）。
 
-T-052 で初期位置・ドラッグ・移動の範囲を、T-054 でキーによる移動を実装した。
-回転（T-056）、制限時間と落下操作（T-058）は後のタスクで追加する。
+T-052 で初期位置・ドラッグ・移動の範囲を、T-054 でキーによる移動を、T-056 で回転を実装した。
+制限時間と落下操作（T-058）は後のタスクで追加する。
 
 座標はすべてゲーム画面座標（1280×720、y は下向き）。角度は度で、右回り（時計回り）が正。
-対応REQ: REQ-006（AC-006-1, AC-006-5〜AC-006-8, AC-006-17〜AC-006-20, AC-006-22）、design.md 9章 D-08
+対応REQ: REQ-006（AC-006-1, AC-006-2, AC-006-5〜AC-006-8, AC-006-11, AC-006-12, AC-006-17〜AC-006-22,
+AC-006-25, AC-006-26）、design.md 9章 D-08
 """
 
 import math
@@ -42,6 +43,10 @@ class AimController:
     - クリック（drag_start・drag_end）では落下しない（AC-006-19）。
     - 移動キーは1回（キーリピートも1回）ごとに KEY_MOVE_PX だけ動かす。ドラッグ中は無視する
       （AC-006-5, AC-006-20, AC-006-22）。
+    - 回転は重心を中心に行い、回転後も画面内に収まるよう位置を制限する（AC-006-2, D-08）。
+      ホイールは回転量 ÷ WHEEL_UNIT × WHEEL_DEG_PER_NOTCH だけ回す（AC-006-11, AC-006-25, AC-006-26）。
+      回転キーは押している間 update(dt) の経過時間 × ROTATE_SPEED_DEG だけ回し、リピートは無視する
+      （AC-006-12, AC-006-21）。ドラッグ中も回転できる（AC-006-22）。
     """
 
     def __init__(self, shape: PieceShape, drop_y: float, config) -> None:
@@ -49,10 +54,14 @@ class AimController:
         self._drop_y = float(drop_y)
         self._screen_w = float(config.SCREEN_W)
         self._key_move_px = float(config.KEY_MOVE_PX)
+        self._rotate_speed_deg = float(config.ROTATE_SPEED_DEG)
+        self._wheel_deg_per_notch = float(config.WHEEL_DEG_PER_NOTCH)
+        self._wheel_unit = float(config.WHEEL_UNIT)
         self._x = INITIAL_X
         self._angle_deg = INITIAL_ANGLE_DEG
         self._dragging = False
         self._last_drag_x = 0.0
+        self._rotate_pressed = {direction: False for direction in DIRECTIONS}
         self._clamp_x()
 
     # --- 位置と形状 ---
@@ -118,12 +127,47 @@ class AimController:
         self._x += direction * self._key_move_px
         self._clamp_x()
 
+    # --- 回転 ---
+
+    def _rotate(self, delta_deg: float) -> None:
+        """重心を中心に delta_deg だけ回し、画面からはみ出す場合は端に接する位置へ戻す（AC-006-2, D-08）。"""
+        self._angle_deg += delta_deg
+        self._clamp_x()
+
+    def rotate_key(self, direction: int, pressed: bool, is_repeat: bool) -> None:
+        """回転キーの押下・解放を受け取る。実際の回転は update(dt) で進める（AC-006-12）。
+
+        direction は −1（左回り）/ +1（右回り）。キーリピートは無視する（AC-006-21）。
+        ドラッグ中も受け付ける（AC-006-22）。
+
+        Raises:
+            ValueError: direction が −1・+1 以外のとき。
+        """
+        if direction not in DIRECTIONS or isinstance(direction, bool):
+            raise ValueError(f"direction は -1 または 1: {direction!r}")
+        if is_repeat:
+            return
+        self._rotate_pressed[direction] = bool(pressed)
+
+    def wheel(self, angle_delta_y: int) -> None:
+        """ホイールの回転量（Qt の angleDelta().y()）に比例して回す。正で右回り。
+
+        回転量 ÷ WHEEL_UNIT × WHEEL_DEG_PER_NOTCH だけ回し、イベントの回数は使わない
+        （AC-006-11, AC-006-25, AC-006-26）。ドラッグ中も受け付ける（AC-006-22）。
+        """
+        self._rotate(angle_delta_y / self._wheel_unit * self._wheel_deg_per_notch)
+
     # --- 時間 ---
 
     def update(self, dt: float) -> bool:
         """時間を進め、落下すべきときに True を返す。
 
-        落下操作と制限時間は T-058 で実装する。T-052 の時点では落下の条件がないため、
+        押している回転キーの分だけ dt × ROTATE_SPEED_DEG 回す（AC-006-12）。左右両方を
+        押している場合は打ち消し合う。
+        落下操作と制限時間は T-058 で実装する。現時点では落下の条件がないため、
         常に False を返す（クリックで落下しない。AC-006-19）。
         """
+        rotate_direction = sum(d for d in DIRECTIONS if self._rotate_pressed[d])
+        if rotate_direction != 0:
+            self._rotate(rotate_direction * self._rotate_speed_deg * dt)
         return False
