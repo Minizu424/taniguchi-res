@@ -1,4 +1,4 @@
-"""M3 physics のテスト（design.md 3.2・3.3、DES-009）。
+"""M3 physics のテスト（design.md 3.2・3.3、DES-009, DES-010）。
 
 - T-030: データ型 Pose・PhysicsConfig
 - T-032: 重力・土台・床・オブジェクトの追加（PhysicsWorld）
@@ -6,9 +6,13 @@
 - T-036: 床との接触の判定（has_floor_contact）
 - T-038: 静止の判定（is_settled）と休止
 - T-040: 物理演算の停止・再開（freeze, resume）と、位置（poses）・高さ（tower_top_y）・全消去（clear）
+- T-042: テスト用の配置ファイルの読み込み（load_layout）
 """
 
 import importlib
+import json
+import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -19,6 +23,11 @@ from src.shape.piece_shape import PieceShape
 def load_world():
     """src.physics.world を読み込む。未実装のときは各テストが個別に失敗する。"""
     return importlib.import_module("src.physics.world")
+
+
+def load_layout_module():
+    """src.physics.layout を読み込む。未実装のときは各テストが個別に失敗する。"""
+    return importlib.import_module("src.physics.layout")
 
 
 # ---- T-032 のテスト用の補助 ----
@@ -1135,6 +1144,113 @@ class TestPhysicsWorldFreezePosesTowerClear(unittest.TestCase):
         self.assertAlmostEqual(pose.x, 100.0, delta=REST_TOL_PX)
         self.assertAlmostEqual(pose.y, FLOOR_Y - HALF, delta=REST_TOL_PX)
         self.assertTrue(self.world.has_floor_contact())
+
+
+# ---- T-042 のテスト用の補助 ----
+
+# 小さな配置（2個）: 土台の上に積まれた正方形と、最後に落とす三角形（DES-010 のファイル形式）
+LAYOUT_STACKED = {
+    "vertices": [[-25.0, -25.0], [25.0, -25.0], [25.0, 25.0], [-25.0, 25.0]],
+    "x": 640.0,
+    "y": 525.0,
+    "angle_deg": 0.0,
+}
+LAYOUT_DROPPED = {
+    # 重心（面としての重心、D-12）が原点の三角形
+    "vertices": [[-30.0, 20.0], [30.0, 20.0], [0.0, -40.0]],
+    "x": 655.5,
+    "y": 300.25,
+    "angle_deg": 15.0,
+}
+SMALL_LAYOUT = {"pieces": [LAYOUT_STACKED, LAYOUT_DROPPED]}
+
+
+class TestLoadLayout(unittest.TestCase):
+    """DES-010: load_layout（NFR-003 のテスト用の配置ファイルの読み込み）。
+
+    配置ファイルは tests/data/layouts/ には置かず（T-044 で作る）、一時フォルダに書き出して使う。
+    """
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+
+    def write_json(self, data, name="layout.json"):
+        """data を一時フォルダに JSON として書き出し、そのパスを返す。"""
+        path = os.path.join(self._tmpdir.name, name)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return path
+
+    def load(self, data):
+        return load_layout_module().load_layout(self.write_json(data))
+
+    def test_nfr_003_returns_list_of_piece_shape_and_pose_tuples(self):
+        """NFR-003 DES-010: list[tuple[PieceShape, Pose]] が返る。"""
+        pose_type = load_world().Pose
+        result = self.load(SMALL_LAYOUT)
+        self.assertIsInstance(result, list)
+        for item in result:
+            self.assertIsInstance(item, tuple)
+            self.assertEqual(len(item), 2)
+            shape, pose = item
+            self.assertIsInstance(shape, PieceShape)
+            self.assertIsInstance(pose, pose_type)
+
+    def test_nfr_003_count_and_order_match_json(self):
+        """NFR-003 DES-010: 要素の数と順番が JSON の pieces と同じ。"""
+        result = self.load(SMALL_LAYOUT)
+        self.assertEqual(len(result), 2)
+        for (shape, _), piece in zip(result, SMALL_LAYOUT["pieces"]):
+            self.assertEqual(len(shape.vertices), len(piece["vertices"]))
+        # 頂点数で並びを確かめる（正方形4、三角形3）
+        self.assertEqual([len(shape.vertices) for shape, _ in result], [4, 3])
+
+    def test_nfr_003_last_element_is_the_piece_to_drop(self):
+        """NFR-003 DES-010: 最後の要素が落とすオブジェクト（JSON の最後の piece）である。"""
+        shape, pose = self.load(SMALL_LAYOUT)[-1]
+        np.testing.assert_array_equal(shape.vertices, np.array(LAYOUT_DROPPED["vertices"]))
+        self.assertEqual(pose.x, LAYOUT_DROPPED["x"])
+        self.assertEqual(pose.y, LAYOUT_DROPPED["y"])
+        self.assertEqual(pose.angle_deg, LAYOUT_DROPPED["angle_deg"])
+
+    def test_nfr_003_vertices_match_json(self):
+        """NFR-003 DES-010: 各オブジェクトの頂点が JSON の値どおり（(M, 2) float64、design.md 3.3）。"""
+        result = self.load(SMALL_LAYOUT)
+        for (shape, _), piece in zip(result, SMALL_LAYOUT["pieces"]):
+            vertices = np.asarray(shape.vertices)
+            self.assertEqual(vertices.dtype, np.float64)
+            self.assertEqual(vertices.shape, (len(piece["vertices"]), 2))
+            np.testing.assert_array_equal(vertices, np.array(piece["vertices"], dtype=np.float64))
+
+    def test_nfr_003_pose_matches_json(self):
+        """NFR-003 DES-010: 各オブジェクトの位置・角度（x, y, angle_deg）が JSON の値どおり。"""
+        result = self.load(SMALL_LAYOUT)
+        for (_, pose), piece in zip(result, SMALL_LAYOUT["pieces"]):
+            self.assertEqual(pose.x, piece["x"])
+            self.assertEqual(pose.y, piece["y"])
+            self.assertEqual(pose.angle_deg, piece["angle_deg"])
+
+    def test_nfr_003_two_vertex_piece_raises_value_error(self):
+        """NFR-003 DES-010: 頂点数が2のオブジェクトがあれば ValueError（事前条件: 頂点数は3以上）。"""
+        two_vertices = dict(LAYOUT_STACKED, vertices=[[-25.0, 0.0], [25.0, 0.0]])
+        cases = {
+            "stacked": {"pieces": [two_vertices, LAYOUT_DROPPED]},
+            "dropped": {"pieces": [LAYOUT_STACKED, two_vertices]},
+        }
+        layout = load_layout_module()
+        for name, data in cases.items():
+            with self.subTest(position=name):
+                path = self.write_json(data, f"{name}.json")
+                with self.assertRaises(ValueError):
+                    layout.load_layout(path)
+
+    def test_nfr_003_json_without_pieces_raises_value_error(self):
+        """NFR-003 DES-010: pieces のない JSON は形式が違うので ValueError。"""
+        layout = load_layout_module()
+        path = self.write_json({"objects": SMALL_LAYOUT["pieces"]})
+        with self.assertRaises(ValueError):
+            layout.load_layout(path)
 
 
 if __name__ == "__main__":
