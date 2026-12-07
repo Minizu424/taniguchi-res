@@ -1,11 +1,11 @@
 """落下前の位置・角度の操作（DES-012）。
 
-T-052 で初期位置・ドラッグ・移動の範囲を、T-054 でキーによる移動を、T-056 で回転を実装した。
-制限時間と落下操作（T-058）は後のタスクで追加する。
+T-052 で初期位置・ドラッグ・移動の範囲を、T-054 でキーによる移動を、T-056 で回転を、
+T-058 で制限時間と落下操作を実装した。
 
 座標はすべてゲーム画面座標（1280×720、y は下向き）。角度は度で、右回り（時計回り）が正。
 対応REQ: REQ-006（AC-006-1, AC-006-2, AC-006-5〜AC-006-8, AC-006-11, AC-006-12, AC-006-17〜AC-006-22,
-AC-006-25, AC-006-26）、design.md 9章 D-08
+AC-006-25〜AC-006-27, AC-006-4, AC-006-13〜AC-006-15）、design.md 9章 D-08
 """
 
 import math
@@ -47,6 +47,9 @@ class AimController:
       ホイールは回転量 ÷ WHEEL_UNIT × WHEEL_DEG_PER_NOTCH だけ回す（AC-006-11, AC-006-25, AC-006-26）。
       回転キーは押している間 update(dt) の経過時間 × ROTATE_SPEED_DEG だけ回し、リピートは無視する
       （AC-006-12, AC-006-21）。ドラッグ中も回転できる（AC-006-22）。
+    - 制限時間は update が初めて呼ばれたときから数える（AC-006-13）。落下操作（request_drop）
+      または時間切れの後の update で一度だけ True を返し、それ以降はすべての操作を無視する
+      （AC-006-4, AC-006-14, AC-006-15）。
     """
 
     def __init__(self, shape: PieceShape, drop_y: float, config) -> None:
@@ -57,6 +60,11 @@ class AimController:
         self._rotate_speed_deg = float(config.ROTATE_SPEED_DEG)
         self._wheel_deg_per_notch = float(config.WHEEL_DEG_PER_NOTCH)
         self._wheel_unit = float(config.WHEEL_UNIT)
+        self._time_limit = float(config.TIME_LIMIT_SECONDS)
+        self._warning_seconds = float(config.WARNING_SECONDS)
+        self._elapsed: float | None = None  # 計時の開始前は None（最初の update で 0 から数える）
+        self._drop_requested = False
+        self._finished = False  # update が True を返した（落下した）後は True
         self._x = INITIAL_X
         self._angle_deg = INITIAL_ANGLE_DEG
         self._dragging = False
@@ -90,8 +98,14 @@ class AimController:
 
     # --- ドラッグ ---
 
+    def _accepting(self) -> bool:
+        """操作を受け付けるか。落下操作・時間切れの後は受け付けない（AC-006-14）。"""
+        return not (self._finished or self._drop_requested)
+
     def drag_start(self, x: float, y: float) -> bool:
         """輪郭の内側ならドラッグを始めて True を返す。外側なら False（AC-006-17）。"""
+        if not self._accepting():
+            return False
         self._dragging = _point_in_polygon(x, y, self._outline())
         if self._dragging:
             self._last_drag_x = x
@@ -99,7 +113,7 @@ class AimController:
 
     def drag_move(self, x: float, y: float) -> None:
         """前回からの x の変化量だけ左右に動かす。y は使わない（AC-006-1, AC-006-7）。"""
-        if not self._dragging:
+        if not self._dragging or not self._accepting():
             return
         self._x += x - self._last_drag_x
         self._last_drag_x = x
@@ -122,7 +136,7 @@ class AimController:
         """
         if direction not in DIRECTIONS or isinstance(direction, bool):
             raise ValueError(f"direction は -1 または 1: {direction!r}")
-        if self._dragging:
+        if self._dragging or not self._accepting():
             return
         self._x += direction * self._key_move_px
         self._clamp_x()
@@ -145,7 +159,7 @@ class AimController:
         """
         if direction not in DIRECTIONS or isinstance(direction, bool):
             raise ValueError(f"direction は -1 または 1: {direction!r}")
-        if is_repeat:
+        if is_repeat or not self._accepting():
             return
         self._rotate_pressed[direction] = bool(pressed)
 
@@ -155,19 +169,68 @@ class AimController:
         回転量 ÷ WHEEL_UNIT × WHEEL_DEG_PER_NOTCH だけ回し、イベントの回数は使わない
         （AC-006-11, AC-006-25, AC-006-26）。ドラッグ中も受け付ける（AC-006-22）。
         """
+        if not self._accepting():
+            return
         self._rotate(angle_delta_y / self._wheel_unit * self._wheel_deg_per_notch)
 
-    # --- 時間 ---
+    # --- 落下と時間 ---
+
+    def request_drop(self) -> None:
+        """落下操作。次の update が True を返す。ドラッグ中ならドラッグを終える（AC-006-4, AC-006-22）。
+
+        落下操作の時点で計時を止める（AC-006-15）。時間切れの後は無視する。
+        """
+        if not self._accepting():
+            return
+        self._drop_requested = True
+        self._dragging = False
 
     def update(self, dt: float) -> bool:
-        """時間を進め、落下すべきときに True を返す。
+        """時間を進め、落下すべきとき（落下操作または時間切れ）に一度だけ True を返す。
 
-        押している回転キーの分だけ dt × ROTATE_SPEED_DEG 回す（AC-006-12）。左右両方を
-        押している場合は打ち消し合う。
-        落下操作と制限時間は T-058 で実装する。現時点では落下の条件がないため、
-        常に False を返す（クリックで落下しない。AC-006-19）。
+        - 最初の呼び出しで計時を始める（AC-006-13）。
+        - 押している回転キーの分だけ dt × ROTATE_SPEED_DEG 回す（AC-006-12）。左右両方を
+          押している場合は打ち消し合う。時間切れになる呼び出しでは、制限時間までの分だけ回す
+          （AC-006-14）。
+        - 落下操作または時間切れで True を返した後は、計時を止め、常に False を返す（AC-006-15）。
+          クリックだけでは True を返さない（AC-006-19）。
         """
+        if self._finished:
+            return False
+        if self._elapsed is None:
+            self._elapsed = 0.0
+        if self._drop_requested:
+            self._finish()
+            return True
+
+        rotate_seconds = min(dt, self._time_limit - self._elapsed)
         rotate_direction = sum(d for d in DIRECTIONS if self._rotate_pressed[d])
-        if rotate_direction != 0:
-            self._rotate(rotate_direction * self._rotate_speed_deg * dt)
+        if rotate_direction != 0 and rotate_seconds > 0.0:
+            self._rotate(rotate_direction * self._rotate_speed_deg * rotate_seconds)
+
+        self._elapsed += dt
+        if self._elapsed >= self._time_limit:
+            self._elapsed = self._time_limit
+            self._finish()
+            return True
         return False
+
+    def _finish(self) -> None:
+        """落下した状態にし、以降の操作と計時を止める。"""
+        self._finished = True
+        self._dragging = False
+        self._rotate_pressed = {direction: False for direction in DIRECTIONS}
+
+    def _remaining(self) -> float:
+        """残り時間（秒、小数）。計時の開始前は制限時間そのもの。"""
+        if self._elapsed is None:
+            return self._time_limit
+        return max(0.0, self._time_limit - self._elapsed)
+
+    def remaining_seconds(self) -> int:
+        """残り時間を整数の秒（小数点以下を切り上げ）で返す（AC-006-13）。"""
+        return math.ceil(self._remaining())
+
+    def time_warning(self) -> bool:
+        """残り時間が WARNING_SECONDS 以下なら True（AC-006-27）。"""
+        return self._remaining() <= self._warning_seconds
