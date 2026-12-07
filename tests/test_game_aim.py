@@ -2,6 +2,8 @@
 
 T-051: 初期位置・ドラッグ・移動の範囲。
 T-053: キーによる移動。
+T-055: ホイールとキーによる回転。
+T-057: 制限時間と落下操作。
 座標はすべてゲーム画面座標（1280×720、y は下向き）。
 """
 
@@ -333,6 +335,104 @@ class TestKeyMove(AimTestCase):
                     with self.assertRaises(ValueError):
                         aim.key_move(direction, is_repeat)
         self.assertPose(aim.pose(), CENTER_X)
+
+
+
+class TestTimeLimitAndDrop(AimTestCase):
+    """T-057: 制限時間と落下操作。計時は update が初めて呼ばれたときから数える（DES-012）。
+
+    経過時間は2進数で誤差なく表せる値（0.5・0.25 など）で進め、浮動小数点の誤差で境界がずれないようにする。
+    """
+
+    def test_req_006_remaining_seconds_is_ceiled_from_time_limit(self):
+        """REQ-006 AC-006-13: 最初の update(0) で30、update(0.1) の後も30（切り上げ）、計29.0秒で1。"""
+        aim = self.make_aim()
+        aim.update(0.0)
+        self.assertEqual(aim.remaining_seconds(), config.TIME_LIMIT_SECONDS)
+        self.assertEqual(aim.remaining_seconds(), 30)
+        aim.update(0.1)
+        self.assertEqual(aim.remaining_seconds(), 30)
+
+        aim = self.make_aim()
+        aim.update(0.0)
+        aim.update(28.5)
+        self.assertEqual(aim.remaining_seconds(), 2)
+        aim.update(0.5)  # 計29.0秒
+        self.assertEqual(aim.remaining_seconds(), 1)
+
+    def test_req_006_time_warning_when_5_seconds_or_less(self):
+        """REQ-006 AC-006-27: 残り5秒より多い間は time_warning() が False、5秒以下で True。"""
+        aim = self.make_aim()
+        aim.update(0.0)
+        self.assertFalse(aim.time_warning())
+        aim.update(24.5)  # 残り5.5秒（表示は6）
+        self.assertFalse(aim.time_warning())
+        aim.update(0.5)  # 残り5.0秒
+        self.assertTrue(aim.time_warning())
+        aim.update(0.25)  # 残り4.75秒（表示は5）
+        self.assertTrue(aim.time_warning())
+
+    def test_req_006_request_drop_makes_next_update_true(self):
+        """REQ-006 AC-006-4: request_drop() の後の update が True を返す。"""
+        aim = self.make_aim()
+        self.assertFalse(aim.update(0.0))
+        self.assertFalse(aim.update(0.5))
+        aim.request_drop()
+        self.assertTrue(aim.update(0.5))
+
+    def test_req_006_update_returns_true_when_time_limit_passes(self):
+        """REQ-006 AC-006-14: 落下操作なしで計30秒経過した update が True を返す。"""
+        aim = self.make_aim()
+        self.assertFalse(aim.update(0.0))
+        self.assertFalse(aim.update(29.5))
+        self.assertTrue(aim.update(0.5))  # 計30.0秒
+
+    def test_req_006_operations_are_ignored_after_time_out(self):
+        """REQ-006 AC-006-14: 時間切れの後は移動・回転（押し続けている回転キーを含む）で pose() が変わらない。"""
+        aim = self.make_aim()
+        aim.update(0.0)
+        self.assertTrue(aim.drag_start(CENTER_X, DROP_Y))
+        aim.rotate_key(+1, True, False)
+        aim.update(29.5)
+        self.assertTrue(aim.update(0.5))  # 時間切れ（ドラッグ中・回転キーを押したまま）
+        timed_out = aim.pose()
+
+        aim.drag_move(CENTER_X + 100, DROP_Y)
+        aim.drag_end()
+        aim.update(1.0)  # 押し続けている回転キー
+        aim.rotate_key(+1, False, False)
+        aim.key_move(+1, False)
+        aim.key_move(-1, True)
+        aim.wheel(120)
+        aim.rotate_key(-1, True, False)
+        aim.update(1.0)
+        aim.drag_start(timed_out.x, DROP_Y)
+        aim.drag_move(timed_out.x - 100, DROP_Y)
+        self.assertPose(aim.pose(), timed_out.x, timed_out.y, timed_out.angle_deg)
+
+    def test_req_006_drop_stops_timer_and_no_auto_drop_after(self):
+        """REQ-006 AC-006-15: 落下操作の後は計時が止まり、時間が経っても2回目の True（自動落下）が起きない。"""
+        aim = self.make_aim()
+        aim.update(0.0)
+        aim.update(10.0)
+        aim.request_drop()
+        self.assertTrue(aim.update(0.5))
+        remaining = aim.remaining_seconds()
+        for _ in range(10):
+            self.assertFalse(aim.update(5.0))  # 計60秒以上経過しても自動落下しない
+        self.assertEqual(aim.remaining_seconds(), remaining)
+
+    def test_req_006_request_drop_while_dragging_drops_and_ends_drag(self):
+        """REQ-006 AC-006-22: ドラッグ中の request_drop() で落下し、ドラッグが終わる。"""
+        aim = self.make_aim()
+        aim.update(0.0)
+        self.assertTrue(aim.drag_start(CENTER_X, DROP_Y))
+        aim.drag_move(CENTER_X + 30, DROP_Y)
+        aim.request_drop()
+        aim.drag_move(CENTER_X + 200, DROP_Y)  # ドラッグは終わっているので動かない
+        self.assertPose(aim.pose(), CENTER_X + 30)
+        self.assertTrue(aim.update(0.1))
+        self.assertPose(aim.pose(), CENTER_X + 30)
 
 
 if __name__ == "__main__":
