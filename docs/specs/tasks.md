@@ -1,6 +1,6 @@
 # タスクリスト: 〈アプリ名〉
 
-- バージョン: v1.1
+- バージョン: v1.2
 - 対応: requirements.md v1.0 / design.md v0.3
 
 ## 記入ルール
@@ -674,9 +674,9 @@
   - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-065-test-ctrl-shoot
-  - 対応: REQ-001（AC-001-3）、REQ-002（AC-002-2, AC-002-3, AC-002-6）、REQ-003（AC-003-1, AC-003-3）、REQ-004（AC-004-1, AC-004-3, AC-004-4）、REQ-006（AC-006-16）/ DES-014、5章、6章
+  - 対応: REQ-001（AC-001-3）、REQ-002（AC-002-2, AC-002-3）、REQ-003（AC-003-1, AC-003-3）、REQ-004（AC-004-1, AC-004-3, AC-004-4）、REQ-006（AC-006-16）/ DES-014、5章、6章
   - 前提: T-064
-  - 完了条件: 次のテストがあり、失敗する。(1) `shoot()` で REVIEW になり、`view().shot_image` が長辺1280に正規化された画像（AC-002-2）。(2) REVIEW で `retake()` すると CAMERA（AC-002-3）。(3) `confirm_shot()` で候補が2つなら SELECT になり、`thumbnails` が2枚（BGRA、背景除去済み）（AC-004-1, AC-003-1）。(4) 候補が1つでも SELECT で、選択するまで AIMING にならない（AC-004-3）。(5) 候補が0個（`method == "none"`）のとき、`message` があり CAMERA に戻り、`turn_player` と `placed_pieces` が変わらない（AC-003-3）。(6) `Extractor` が例外を出したとき、(5) と同じ扱いになる（6章）。(7) SELECT で `retake()` すると候補が破棄され CAMERA、`turn_player` は変わらない（AC-004-4）。(8) 2ターン目の SELECT の候補に1ターン目の候補が含まれない（AC-002-6）。(9) CAMERA・REVIEW・SELECT・CAMERA_ERROR の間、`remaining_seconds` が None（AC-006-16）。(10) REVIEW・SELECT の `view()` に `turn_player` が入っている（AC-001-3）
+  - 完了条件: 次のテストがあり、失敗する。(1) `shoot()` で REVIEW になり、`view().shot_image` が長辺1280に正規化された画像（AC-002-2）。(2) REVIEW で `retake()` すると CAMERA（AC-002-3）。(3) `confirm_shot()` で候補が2つなら SELECT になり、`thumbnails` が2枚（BGRA、背景除去済み）（AC-004-1, AC-003-1）。(4) 候補が1つでも SELECT で、選択するまで AIMING にならない（AC-004-3）。(5) 候補が0個（`method == "none"`）のとき、`message` があり CAMERA に戻り、`turn_player` と `placed_pieces` が変わらない（AC-003-3）。(6) `Extractor` が例外を出したとき、(5) と同じ扱いになる（6章）。(7) SELECT で `retake()` すると候補が破棄され CAMERA、`turn_player` は変わらない（AC-004-4）。(8) 2ターン目の SELECT の候補の確認（AC-002-6）は T-069 (8) に移した。(9) CAMERA・REVIEW・SELECT・CAMERA_ERROR の間、`remaining_seconds` が None（AC-006-16）。(10) REVIEW・SELECT の `view()` に `turn_player` が入っている（AC-001-3）
   - 確認方法: 自動テスト
   - ファイル: `tests/test_game_controller.py`
 
@@ -714,9 +714,9 @@
   - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-069-test-ctrl-turn
-  - 対応: REQ-001（AC-001-2, AC-001-3）、REQ-002（AC-002-5, AC-002-8）、REQ-006（AC-006-4, AC-006-14）、REQ-007（AC-007-6）、REQ-008（AC-008-9）/ DES-014、5章
+  - 対応: REQ-001（AC-001-2, AC-001-3）、REQ-002（AC-002-5, AC-002-6, AC-002-8）、REQ-006（AC-006-4, AC-006-14）、REQ-007（AC-007-6）、REQ-008（AC-008-9）/ DES-014、5章
   - 前提: T-068
-  - 完了条件: 次のテストがあり、失敗する。(1) AIMING で `drop()` すると SIMULATING になり、`add_piece` がその時点の位置・角度（ワールド座標に換算済み）で呼ばれる（AC-006-4）。(2) 時間切れでも同じく SIMULATING になる（AC-006-14）。(3) 2ターン目以降の落下では `add_piece` の前に `resume()` が呼ばれる（AC-007-6）。(4) `is_settled()` が True になると `freeze()` が呼ばれ、ターンプレイヤーが交代し、CAMERA になる（AC-001-2, AC-002-5, AC-007-6）。(5) 崩壊しない限り、ターン交代を20回続けても RESULT にならない（AC-008-9）。(6) 2ターン目の CAMERA でカメラの映像が取れなくなり（`read` が None）CAMERA_ERROR になったとき、表示中と `retry_camera()` の前後で `turn_player` と `placed_pieces` が変わらない（AC-002-8。T-063 から移した）。(7) SIMULATING の `view()` に `turn_player` が入っている（AC-001-3）
+  - 完了条件: 次のテストがあり、失敗する。(1) AIMING で `drop()` すると SIMULATING になり、`add_piece` がその時点の位置・角度（ワールド座標に換算済み）で呼ばれる（AC-006-4）。(2) 時間切れでも同じく SIMULATING になる（AC-006-14）。(3) 2ターン目以降の落下では `add_piece` の前に `resume()` が呼ばれる（AC-007-6）。(4) `is_settled()` が True になると `freeze()` が呼ばれ、ターンプレイヤーが交代し、CAMERA になる（AC-001-2, AC-002-5, AC-007-6）。(5) 崩壊しない限り、ターン交代を20回続けても RESULT にならない（AC-008-9）。(6) 2ターン目の CAMERA でカメラの映像が取れなくなり（`read` が None）CAMERA_ERROR になったとき、表示中と `retry_camera()` の前後で `turn_player` と `placed_pieces` が変わらない（AC-002-8。T-063 から移した）。(7) SIMULATING の `view()` に `turn_player` が入っている（AC-001-3）。(8) 2ターン目の SELECT の候補に1ターン目の候補が含まれない（AC-002-6。T-065 から移した）
   - 確認方法: 自動テスト
   - ファイル: `tests/test_game_controller.py`
 
@@ -958,6 +958,7 @@
 | バージョン | 日付 | 変更内容 |
 |------------|------|----------|
 | v0.1 | | 初版 |
+| v1.2 | 2026-12-07 | T-065 の完了条件 (8)（2ターン目の候補に1ターン目の候補が含まれない、AC-002-6）を T-069 (8) に移した。2ターン目に進むターン交代は T-070 で実装するため、T-066 の時点では確かめられないため（v1.1 の T-063 と同じ理由） |
 | v1.1 | 2026-12-07 | T-063 の完了条件 (6)・(7) を、T-064 の時点で確かめられる範囲（1ターン目、CAMERA・CAMERA_ERROR）に絞った。2ターン目での AC-002-8 の確認を T-069 (6) に移し、ほかの状態の `turn_player`（AC-001-3）の確認を T-065 (10)・T-067 (9)・T-069 (7)・T-071 (6) に追加した。2ターン目に進む流れ・ほかの状態は T-066〜T-072 で実装するため、元の条件では T-064 が T-072 まで完了できなかった |
 | v1.0 | 2026-12-07 | M4・M5 の担当に伊藤優希を記入し、T-052〜T-058・T-062〜T-074・T-077〜T-083 の担当者に伊藤優希を記入した。マージ済みの T-052〜T-055・T-062 を完了 [x] にした |
 | v0.9 | 2026-12-06 | T-002〜T-029 の担当者と M1・M2 の担当に中嶋亮介を記入し、マージ済みの T-002〜T-017・T-019〜T-029 を完了 [x] にした（T-018 は Windows での手動確認が済んでいないため未完了のまま） |
