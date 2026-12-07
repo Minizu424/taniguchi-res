@@ -6,13 +6,14 @@ T-077 では、ウィンドウの骨組みを実装する。
   ウィンドウに収まる最大の大きさに表示し、余りを黒く塗る（NFR-004-2）。
 T-078 では、各画面の描画を Renderer に任せ、ボタンのクリックを controller の対応する
 メソッドに中継する。T-079 で選択画面のサムネイルのクリック（select_candidate）を追加した。
-T-081 で落下前の操作（マウスのドラッグ・キー・ホイール）の中継を追加した。
+T-081 で落下前の操作（マウスのドラッグ・キー・ホイール）の中継を、T-082 で勝敗画面の
+「再対戦」ボタン（rematch）を追加した（ボタンの定義は renderer.py）。
 
 入力は状態によらず controller に渡す。状態に合わない操作を無視するのは controller の役目である
 （DES-014。例: SCROLLING 中の操作、AC-006-28）。
 
 対応REQ: NFR-004（NFR-004-1〜NFR-004-3）、NFR-002、REQ-002（AC-002-2, AC-002-3, AC-002-7）、
-REQ-004（AC-004-2, AC-004-4）、REQ-006（AC-006-1, AC-006-5, AC-006-6, AC-006-11, AC-006-12,
+REQ-004（AC-004-2, AC-004-4）、REQ-009（AC-009-1）、REQ-006（AC-006-1, AC-006-5, AC-006-6, AC-006-11, AC-006-12,
 AC-006-17〜AC-006-22, AC-006-26）
 """
 
@@ -124,7 +125,7 @@ class MainWindow(QMainWindow):
 
     def _on_left_pressed(self, gx: float, gy: float) -> None:
         """ボタン・サムネイルの上なら対応する controller のメソッドを呼ぶ（撮影・撮り直し・確定・
-        再試行・候補の選択）。それ以外はドラッグの開始として drag_start に渡す（AC-006-1）。
+        再試行・候補の選択・再対戦）。それ以外はドラッグの開始として drag_start に渡す（AC-006-1）。
         クリックを drop には渡さない（AC-006-19）。"""
         button = button_at(self._controller.view(), gx, gy)
         if button is not None:
