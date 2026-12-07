@@ -1,6 +1,6 @@
 # タスクリスト: 〈アプリ名〉
 
-- バージョン: v0.9
+- バージョン: v1.0
 - 対応: requirements.md v1.0 / design.md v0.3
 
 ## 記入ルール
@@ -488,7 +488,7 @@
   - 確認方法: 自動テスト
   - ファイル: `src/physics/world.py`
 
-### M4 game（担当: 　）
+### M4 game（担当: 伊藤優希）
 
 - [x] T-047 （テスト）定数 config
   - 担当者: 伊藤優希
@@ -540,8 +540,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_game_aim.py`
 
-- [ ] T-052 （実装）AimController 1: 初期位置・ドラッグ・移動の範囲
-  - 担当者:
+- [x] T-052 （実装）AimController 1: 初期位置・ドラッグ・移動の範囲
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-052-aim-drag
   - 対応: REQ-006 / DES-012
@@ -550,8 +550,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/game/aim.py`
 
-- [ ] T-053 （テスト）AimController 2: キーによる移動
-  - 担当者:
+- [x] T-053 （テスト）AimController 2: キーによる移動
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-053-test-aim-key
   - 対応: REQ-006（AC-006-5, AC-006-6, AC-006-8, AC-006-18, AC-006-20, AC-006-22）/ DES-012
@@ -560,8 +560,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_game_aim.py`
 
-- [ ] T-054 （実装）AimController 2: キーによる移動
-  - 担当者:
+- [x] T-054 （実装）AimController 2: キーによる移動
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-054-aim-key
   - 対応: REQ-006 / DES-012
@@ -570,8 +570,8 @@
   - 確認方法: 自動テスト
   - ファイル: `src/game/aim.py`
 
-- [ ] T-055 （テスト）AimController 3: ホイールとキーによる回転
-  - 担当者:
+- [x] T-055 （テスト）AimController 3: ホイールとキーによる回転
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-055-test-aim-rotate
   - 対応: REQ-006（AC-006-2, AC-006-11, AC-006-12, AC-006-21, AC-006-22, AC-006-25, AC-006-26, AC-006-8）/ DES-012, D-08
@@ -581,7 +581,7 @@
   - ファイル: `tests/test_game_aim.py`
 
 - [ ] T-056 （実装）AimController 3: ホイールとキーによる回転
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-056-aim-rotate
   - 対応: REQ-006 / DES-012
@@ -591,7 +591,7 @@
   - ファイル: `src/game/aim.py`
 
 - [ ] T-057 （テスト）AimController 4: 制限時間と落下操作
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-057-test-aim-timer
   - 対応: REQ-006（AC-006-4, AC-006-13, AC-006-14, AC-006-15, AC-006-22, AC-006-27）/ DES-012
@@ -601,7 +601,7 @@
   - ファイル: `tests/test_game_aim.py`
 
 - [ ] T-058 （実装）AimController 4: 制限時間と落下操作
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-058-aim-timer
   - 対応: REQ-006 / DES-012
@@ -640,8 +640,8 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_game_controller.py`、`tests/fakes.py`
 
-- [ ] T-062 （実装）GameState・GameView のデータ型
-  - 担当者:
+- [x] T-062 （実装）GameState・GameView のデータ型
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-062-game-types
   - 対応: DES-014
@@ -651,7 +651,7 @@
   - ファイル: `src/game/controller.py`
 
 - [ ] T-063 （テスト）GameController 1: 対戦の開始とカメラの失敗・再試行
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-063-test-ctrl-start
   - 対応: REQ-001（AC-001-1, AC-001-3）、REQ-002（AC-002-1, AC-002-4, AC-002-5, AC-002-7, AC-002-8）/ DES-014、5章、6章
@@ -661,7 +661,7 @@
   - ファイル: `tests/test_game_controller.py`
 
 - [ ] T-064 （実装）GameController 1: 対戦の開始とカメラの失敗・再試行
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-064-ctrl-start
   - 対応: REQ-001, REQ-002 / DES-014
@@ -671,7 +671,7 @@
   - ファイル: `src/game/controller.py`
 
 - [ ] T-065 （テスト）GameController 2: 撮影・確認・撮り直し・候補の作成
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-065-test-ctrl-shoot
   - 対応: REQ-002（AC-002-2, AC-002-3, AC-002-6）、REQ-003（AC-003-1, AC-003-3）、REQ-004（AC-004-1, AC-004-3, AC-004-4）、REQ-006（AC-006-16）/ DES-014、5章、6章
@@ -681,7 +681,7 @@
   - ファイル: `tests/test_game_controller.py`
 
 - [ ] T-066 （実装）GameController 2: 撮影・確認・撮り直し・候補の作成
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-066-ctrl-shoot
   - 対応: REQ-002, REQ-003, REQ-004, REQ-006 / DES-014
@@ -691,7 +691,7 @@
   - ファイル: `src/game/controller.py`
 
 - [ ] T-067 （テスト）GameController 3: 選択・スクロール・落下前の操作
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-067-test-ctrl-aim
   - 対応: REQ-004（AC-004-2）、REQ-005（AC-005-1）、REQ-006（AC-006-3, AC-006-9, AC-006-10, AC-006-13, AC-006-23, AC-006-24, AC-006-28）/ DES-014、5章
@@ -701,7 +701,7 @@
   - ファイル: `tests/test_game_controller.py`
 
 - [ ] T-068 （実装）GameController 3: 選択・スクロール・落下前の操作
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-068-ctrl-aim
   - 対応: REQ-004, REQ-005, REQ-006 / DES-014
@@ -711,7 +711,7 @@
   - ファイル: `src/game/controller.py`
 
 - [ ] T-069 （テスト）GameController 4: 落下・静止・ターン交代
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-069-test-ctrl-turn
   - 対応: REQ-001（AC-001-2）、REQ-002（AC-002-5）、REQ-006（AC-006-4, AC-006-14）、REQ-007（AC-007-6）、REQ-008（AC-008-9）/ DES-014、5章
@@ -721,7 +721,7 @@
   - ファイル: `tests/test_game_controller.py`
 
 - [ ] T-070 （実装）GameController 4: 落下・静止・ターン交代
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-070-ctrl-turn
   - 対応: REQ-001, REQ-002, REQ-006, REQ-007, REQ-008 / DES-014
@@ -731,7 +731,7 @@
   - ファイル: `src/game/controller.py`
 
 - [ ] T-071 （テスト）GameController 5: 崩壊と勝敗
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-071-test-ctrl-result
   - 対応: REQ-008（AC-008-1, AC-008-3, AC-008-4, AC-008-8, AC-008-10）、REQ-009（AC-009-4）/ DES-014、5章
@@ -741,7 +741,7 @@
   - ファイル: `tests/test_game_controller.py`
 
 - [ ] T-072 （実装）GameController 5: 崩壊と勝敗
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-072-ctrl-result
   - 対応: REQ-008, REQ-009 / DES-014
@@ -751,7 +751,7 @@
   - ファイル: `src/game/controller.py`
 
 - [ ] T-073 （テスト）GameController 6: 再対戦
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-073-test-ctrl-rematch
   - 対応: REQ-009（AC-009-1, AC-009-2, AC-009-3, AC-009-5）、REQ-001（AC-001-1）/ DES-014、5章
@@ -761,7 +761,7 @@
   - ファイル: `tests/test_game_controller.py`
 
 - [ ] T-074 （実装）GameController 6: 再対戦
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M4 game
   - ブランチ: T-074-ctrl-rematch
   - 対応: REQ-009, REQ-001 / DES-014
@@ -770,7 +770,7 @@
   - 確認方法: 自動テスト
   - ファイル: `src/game/controller.py`
 
-### M5 ui（担当: 　）
+### M5 ui（担当: 伊藤優希）
 
 - [x] T-075 （テスト）座標の換算 LetterboxTransform
   - 担当者: 伊藤優希
@@ -793,7 +793,7 @@
   - ファイル: `src/ui/coords.py`
 
 - [ ] T-077 ウィンドウの骨組み（毎フレームの tick と黒い帯）
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M5 ui
   - ブランチ: T-077-main-window
   - 対応: NFR-004（NFR-004-2）、NFR-002 / DES-016
@@ -803,7 +803,7 @@
   - ファイル: `src/ui/main_window.py`
 
 - [ ] T-078 撮影・確認・カメラ失敗の画面の描画
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M5 ui
   - ブランチ: T-078-render-camera
   - 対応: REQ-002（AC-002-1, AC-002-2, AC-002-3, AC-002-4, AC-002-7）、REQ-003（AC-003-3）、REQ-001（AC-001-3）、REQ-009（AC-009-3）/ DES-016
@@ -813,7 +813,7 @@
   - ファイル: `src/ui/renderer.py`、`src/ui/main_window.py`
 
 - [ ] T-079 選択画面の描画とサムネイルのクリック
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M5 ui
   - ブランチ: T-079-render-select
   - 対応: REQ-004（AC-004-1, AC-004-2, AC-004-3, AC-004-4, AC-004-5）、REQ-003（AC-003-1）/ DES-016
@@ -823,7 +823,7 @@
   - ファイル: `src/ui/renderer.py`、`src/ui/main_window.py`
 
 - [ ] T-080 ゲーム画面の描画（土台・床・オブジェクト・残り時間）
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M5 ui
   - ブランチ: T-080-render-game
   - 対応: REQ-005（AC-005-1）、REQ-006（AC-006-7, AC-006-13, AC-006-27）、REQ-008（AC-008-5, AC-008-11）、REQ-001（AC-001-3）、REQ-009（AC-009-3）/ DES-016, D-10
@@ -833,7 +833,7 @@
   - ファイル: `src/ui/renderer.py`
 
 - [ ] T-081 落下前の入力の中継（マウス・キー・ホイール）
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M5 ui
   - ブランチ: T-081-input-relay
   - 対応: REQ-006（AC-006-1, AC-006-5, AC-006-6, AC-006-11, AC-006-12, AC-006-17, AC-006-18, AC-006-19, AC-006-20, AC-006-21, AC-006-22, AC-006-26）、NFR-004（NFR-004-3）/ DES-016
@@ -843,7 +843,7 @@
   - ファイル: `src/ui/main_window.py`
 
 - [ ] T-082 勝敗画面の描画と再対戦ボタン
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M5 ui
   - ブランチ: T-082-render-result
   - 対応: REQ-008（AC-008-3, AC-008-4, AC-008-10）、REQ-009（AC-009-1, AC-009-3）/ DES-016
@@ -853,7 +853,7 @@
   - ファイル: `src/ui/renderer.py`、`src/ui/main_window.py`
 
 - [ ] T-083 アプリの組み立て main() とモデル読み込み失敗の表示
-  - 担当者:
+  - 担当者: 伊藤優希
   - 担当モジュール: M5 ui
   - ブランチ: T-083-main
   - 対応: REQ-003（モデルの読み込み）、NFR-001 / DES-017、6章、D-09
@@ -958,6 +958,7 @@
 | バージョン | 日付 | 変更内容 |
 |------------|------|----------|
 | v0.1 | | 初版 |
+| v1.0 | 2026-12-07 | M4・M5 の担当に伊藤優希を記入し、T-052〜T-058・T-062〜T-074・T-077〜T-083 の担当者に伊藤優希を記入した。マージ済みの T-052〜T-055・T-062 を完了 [x] にした |
 | v0.9 | 2026-12-06 | T-002〜T-029 の担当者と M1・M2 の担当に中嶋亮介を記入し、マージ済みの T-002〜T-017・T-019〜T-029 を完了 [x] にした（T-018 は Windows での手動確認が済んでいないため未完了のまま） |
 | v0.8 | 2026-12-06 | T-026 (5) の「重心」を多角形の面としての重心と明記した（design.md v0.3 の D-12）。対応する design.md のバージョンを v0.3 に更新 |
 | v0.7 | 2026-12-06 | T-048・T-051・T-061 の担当者に伊藤優希を記入し、マージ済みのため完了 [x] にした |
