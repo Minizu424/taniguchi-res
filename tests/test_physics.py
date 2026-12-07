@@ -3,6 +3,7 @@
 - T-030: データ型 Pose・PhysicsConfig
 - T-032: 重力・土台・床・オブジェクトの追加（PhysicsWorld）
 - T-034: 凹形状の衝突・押されたオブジェクトの移動・質量と材質
+- T-036: 床との接触の判定（has_floor_contact）
 """
 
 import importlib
@@ -585,6 +586,215 @@ class TestPhysicsWorldMassAndMaterial(unittest.TestCase):
             with self.subTest(part=k):
                 self.assertAlmostEqual(friction, 0.7, delta=MATERIAL_TOL)
                 self.assertAlmostEqual(elasticity, 0.1, delta=MATERIAL_TOL)
+
+
+# ---- T-036 のテスト用の補助 ----
+
+FLOOR_Y = 700.0  # 床の上面（3.2）
+BASE_LEFT_X = 390.0  # 土台の左の側面（3.2）
+BASE_RIGHT_X = 890.0  # 土台の右の側面（3.2）
+CHECK_DT = 1 / 30  # 床との接触を調べながら進めるときの刻み（秒。画面の1フレーム相当）
+FLOOR_TOUCH_TOL_PX = 3.0  # 「床に触れている」とみなす、最も低い点と床の上面の差の許容値（px）
+FAR_FROM_FLOOR_PX = 40.0  # 「床から離れている」とみなす、最も低い点と床の上面の距離の下限（px）
+SIDE_TOUCH_TOL_PX = 1.0  # 「土台の側面に接している」とみなす x の差の許容値（px）
+
+# 逆L字形（フック）: 横棒を土台の上面に載せ、脚を土台の左の側面に沿って垂らす（y 下向き）。
+# 横棒 60×20、脚 20×120（横棒の下に 100 垂れる）。重心は脚の内側の面より 2.5px 外側にあるため、
+# 土台の角を支点に脚の下端が土台の側面へ押し付けられて止まる。脚の下端は床より約 50px 上
+HOOK_BAR_LEN = 60.0
+HOOK_BAR_T = 20.0
+HOOK_LEG_T = 20.0
+HOOK_LEG_LEN = 100.0
+HOOK_RAW = [
+    [0.0, 0.0], [HOOK_BAR_LEN, 0.0], [HOOK_BAR_LEN, HOOK_BAR_T],
+    [HOOK_LEG_T, HOOK_BAR_T], [HOOK_LEG_T, HOOK_BAR_T + HOOK_LEG_LEN],
+    [0.0, HOOK_BAR_T + HOOK_LEG_LEN],
+]
+HOOK_LEG_INNER_BOTTOM = 4  # HOOK_RAW のうち、脚の内側の面の下端の頂点の番号
+
+# (3) 積まれたオブジェクトを倒れる板で土台の右の外へ押し出す配置。
+# 値を少し変えても（土台上の位置 ±5px、傾き ±1度、板の寸法 ±5〜15px など）
+# 押し出された正方形が最初に床に触れることを確かめた中央の値
+PUSH_STACK_X = 855.0  # 下の正方形の重心 x（右端 880 は土台の右の側面 890 の内側）
+PUSH_TOP_DX = 8.0  # 上の正方形を下の正方形より右へずらす量（px）
+PUSH_PLANK_W = 55.0
+PUSH_PLANK_H = 285.0
+PUSH_PLANK_LEAN_DEG = 14.0  # 右回りに傾けて、右（積まれたオブジェクトの側）へ倒す
+PUSH_PLANK_GAP = 17.0  # 下の正方形の左の面と板の右の面の距離（px）
+PUSH_MAX_SECONDS = 4.0  # 床に触れるまで待つ上限（秒）
+
+
+def lowest_y(local_vertices, pose):
+    """オブジェクトの最も低い点（ワールド y の最大値）。"""
+    return float(to_world(local_vertices, pose)[:, 1].max())
+
+
+class TestPhysicsWorldFloorContact(unittest.TestCase):
+    """T-036: 床との接触の判定 has_floor_contact（DES-009、REQ-008 AC-008-1, AC-008-6）。
+
+    「床との接触」は床（上面 y = 700）に触れたことで、土台に触れていることではない。
+    """
+
+    def setUp(self):
+        self.world_mod = load_world()
+        self.config = self.world_mod.PhysicsConfig()
+        self.world = self.world_mod.PhysicsWorld(self.config)
+
+    def add(self, vertices, x, y, angle_deg=0.0):
+        return self.world.add_piece(
+            make_polygon_shape(vertices), self.world_mod.Pose(x, y, angle_deg)
+        )
+
+    def assert_no_floor_contact_while_stepping(self, seconds):
+        """CHECK_DT 刻みで seconds 秒進め、その間ずっと has_floor_contact が False であることを確認する。"""
+        for _ in range(round(seconds / CHECK_DT)):
+            self.world.step(CHECK_DT)
+            self.assertFalse(self.world.has_floor_contact())
+
+    def settle_square_on_base(self):
+        """土台の上に正方形を落として止め、ID を返す。"""
+        piece_id = self.add(rect_vertices(SQUARE_SIDE, SQUARE_SIDE), 640.0, 400.0)
+        self.world.step(SETTLE_SECONDS)
+        return piece_id
+
+    # (1) AC-008-1: 土台の上で止まった正方形だけのとき False
+    def test_req_008_square_resting_on_base_has_no_floor_contact(self):
+        """REQ-008 AC-008-1: 土台の上に落として止まった正方形だけのとき、落下中も静止後も False。"""
+        square = rect_vertices(SQUARE_SIDE, SQUARE_SIDE)
+        piece_id = self.add(square, 640.0, 400.0)
+        self.assert_no_floor_contact_while_stepping(SETTLE_SECONDS)
+        # 土台の上面で止まっている（土台には触れている）
+        self.assertAlmostEqual(
+            lowest_y(square, self.world.poses()[piece_id]), 550.0, delta=REST_TOL_PX
+        )
+        self.assertFalse(self.world.has_floor_contact())
+
+    def test_req_008_square_stacked_on_square_on_base_has_no_floor_contact(self):
+        """REQ-008 AC-008-1: 土台の上に積んだ2つの正方形（上の正方形は土台の上の物体に載る）だけのとき False。"""
+        square = rect_vertices(SQUARE_SIDE, SQUARE_SIDE)
+        self.settle_square_on_base()
+        top_id = self.add(square, 640.0, 300.0)
+        self.assert_no_floor_contact_while_stepping(SETTLE_SECONDS)
+        # 上の正方形は下の正方形の上に載っている
+        self.assertAlmostEqual(
+            lowest_y(square, self.world.poses()[top_id]), 550.0 - SQUARE_SIDE, delta=REST_TOL_PX
+        )
+        self.assertFalse(self.world.has_floor_contact())
+
+    def test_req_008_piece_touching_base_side_has_no_floor_contact(self):
+        """REQ-008 AC-008-1: 土台の側面に触れている（床には触れていない）オブジェクトだけのとき False。"""
+        hook_local = centered_vertices(HOOK_RAW)
+        centroid = polygon_centroid(HOOK_RAW)
+        # 脚の内側の面を土台の左の側面 x = 390 に合わせ、横棒の下面を土台の上面の 1px 上に置く
+        x = BASE_LEFT_X - HOOK_LEG_T + centroid[0]
+        y = 550.0 - 1.0 - HOOK_BAR_T + centroid[1]
+        hook_id = self.add(hook_local, x, y)
+        self.assert_no_floor_contact_while_stepping(SETTLE_SECONDS)
+
+        pose = self.world.poses()[hook_id]
+        hook_world = to_world(hook_local, pose)
+        # 脚の内側の下端が土台の左の側面に接している
+        leg_x, leg_y = hook_world[HOOK_LEG_INNER_BOTTOM]
+        self.assertAlmostEqual(leg_x, BASE_LEFT_X, delta=SIDE_TOUCH_TOL_PX)
+        self.assertGreater(leg_y, 550.0)  # 土台の上面より下（側面の高さ）
+        # 床からは離れている
+        self.assertLess(hook_world[:, 1].max(), FLOOR_Y - FAR_FROM_FLOOR_PX)
+        self.assertFalse(self.world.has_floor_contact())
+
+    # (2) AC-008-1, D-07: 土台の外に落とした正方形が床に触れたら True
+    def test_req_008_square_dropped_outside_base_touches_floor(self):
+        """REQ-008 AC-008-1: 土台の上にオブジェクトがある状態で、そのターンに土台の外
+        （x = 100、1200、画面外の −200。D-07）に落とした正方形が床に触れたら True。
+        床に届く前は False。"""
+        for drop_x in (100.0, 1200.0, -200.0):
+            with self.subTest(x=drop_x):
+                self.setUp()
+                self.settle_square_on_base()
+                self.assertFalse(self.world.has_floor_contact())
+                square = rect_vertices(SQUARE_SIDE, SQUARE_SIDE)
+                piece_id = self.add(square, drop_x, 400.0)
+                # 0.5 秒後（下端は約 537）はまだ床に届いていない
+                self.assert_no_floor_contact_while_stepping(0.5)
+                self.world.step(SETTLE_SECONDS)
+                # 床の上に載っている
+                self.assertAlmostEqual(
+                    lowest_y(square, self.world.poses()[piece_id]), FLOOR_Y,
+                    delta=FLOOR_TOUCH_TOL_PX,
+                )
+                self.assertTrue(self.world.has_floor_contact())
+
+    def test_req_008_floor_contact_becomes_true_when_falling_square_reaches_floor(self):
+        """REQ-008 AC-008-1, AC-008-8: 土台の外に落とした正方形は、床に触れた時点で
+        （静止を待たずに）True になる。"""
+        square = rect_vertices(SQUARE_SIDE, SQUARE_SIDE)
+        piece_id = self.add(square, 100.0, 400.0)
+        for _ in range(round(SETTLE_SECONDS / CHECK_DT)):
+            self.world.step(CHECK_DT)
+            if self.world.has_floor_contact():
+                break
+        else:
+            self.fail("床に触れても has_floor_contact が True にならない")
+        # True になった時点で正方形の下端が床の上面に達している
+        self.assertGreaterEqual(
+            lowest_y(square, self.world.poses()[piece_id]), FLOOR_Y - FLOOR_TOUCH_TOL_PX
+        )
+
+    # (3) AC-008-1: 積まれたオブジェクトが押し出されて床に触れたら True
+    def test_req_008_stacked_piece_pushed_off_base_touches_floor(self):
+        """REQ-008 AC-008-1: 土台の上に積まれたオブジェクトが、倒れる板に押し出されて
+        土台の外の床に触れたら True。最初に床に触れるのは押し出されたオブジェクトで、
+        倒した板・土台の上の正方形は床に触れていない。"""
+        square = rect_vertices(SQUARE_SIDE, SQUARE_SIDE)
+        bottom_id = self.add(square, PUSH_STACK_X, 550.0 - HALF - 1.0)
+        self.world.step(1.0)
+        top_id = self.add(square, PUSH_STACK_X + PUSH_TOP_DX, 550.0 - SQUARE_SIDE - HALF - 1.0)
+        self.world.step(2.0)
+        # 積まれた状態では床に触れていない
+        self.assertFalse(self.world.has_floor_contact())
+        self.assertLess(self.world.poses()[top_id].x, BASE_RIGHT_X)
+
+        # 積まれたオブジェクトの左に、右へ傾けた板を立てる。板は右へ倒れて上の正方形を押し出す
+        plank = rect_vertices(PUSH_PLANK_W, PUSH_PLANK_H)
+        plank_x = PUSH_STACK_X - HALF - PUSH_PLANK_GAP - PUSH_PLANK_W / 2
+        plank_y = 550.0 - (PUSH_PLANK_H / 2) * np.cos(np.radians(PUSH_PLANK_LEAN_DEG)) - 12.0
+        plank_id = self.add(plank, plank_x, plank_y, PUSH_PLANK_LEAN_DEG)
+
+        for _ in range(round(PUSH_MAX_SECONDS / CHECK_DT)):
+            self.world.step(CHECK_DT)
+            if self.world.has_floor_contact():
+                break
+        else:
+            self.fail("押し出されたオブジェクトが床に触れても has_floor_contact が True にならない")
+
+        poses = self.world.poses()
+        # 上の正方形が土台の外へ押し出され、床に触れている
+        self.assertGreater(poses[top_id].x, BASE_RIGHT_X)
+        self.assertGreaterEqual(lowest_y(square, poses[top_id]), FLOOR_Y - FLOOR_TOUCH_TOL_PX)
+        # 板と下の正方形は床から離れている（True の原因は押し出されたオブジェクト）
+        self.assertLess(lowest_y(plank, poses[plank_id]), FLOOR_Y - FAR_FROM_FLOOR_PX)
+        self.assertLess(lowest_y(square, poses[bottom_id]), FLOOR_Y - FAR_FROM_FLOOR_PX)
+
+    # (4) AC-008-6: add_piece していない（落下前の）形状は判定の対象外
+    def test_req_008_empty_world_has_no_floor_contact(self):
+        """REQ-008 AC-008-6: add_piece する前（オブジェクトがない）は、step しても False。"""
+        self.assertFalse(self.world.has_floor_contact())
+        self.world.step(1.0)
+        self.assertFalse(self.world.has_floor_contact())
+
+    def test_req_008_shape_not_added_is_not_checked_for_floor_contact(self):
+        """REQ-008 AC-008-6: 落下前の形状（PhysicsWorld に add_piece していない）は、
+        床の上の位置にあるとしても判定の対象外で False のまま。add_piece して床に置くと True。"""
+        self.settle_square_on_base()
+        pending_shape = make_square_shape()  # 落下前のオブジェクト（まだ世界に入っていない）
+        pending_pose = self.world_mod.Pose(100.0, FLOOR_Y - HALF, 0.0)  # 床の上の位置
+        self.assertFalse(self.world.has_floor_contact())
+        self.assert_no_floor_contact_while_stepping(1.0)
+        self.assertEqual(len(self.world.poses()), 1)  # 世界には土台の上の正方形だけ
+
+        # 同じ形状を add_piece すると判定の対象になる
+        self.world.add_piece(pending_shape, pending_pose)
+        self.world.step(0.5)
+        self.assertTrue(self.world.has_floor_contact())
 
 
 if __name__ == "__main__":
