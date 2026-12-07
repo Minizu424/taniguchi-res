@@ -2,7 +2,8 @@
 
 T-078 では、撮影（CAMERA）・撮影画像の確認（REVIEW）・カメラ起動失敗（CAMERA_ERROR）の画面と、
 すべての画面に出すターンプレイヤー・勝利数の表示を描く。T-079 で選択（SELECT）の画面を追加した。
-T-080 でゲーム画面（SCROLLING・AIMING・SIMULATING・RESULT の背景）を追加した。勝敗の表示は T-082 で追加する。
+T-080 でゲーム画面（SCROLLING・AIMING・SIMULATING・RESULT の背景）を、T-082 で勝敗の表示と
+「再対戦」ボタンを追加した。勝敗の表示中も表示範囲は変えず、そのときの view_top_y で描く（AC-008-10）。
 
 ゲーム画面では、ワールド座標（design.md 3.2）の土台・床・オブジェクトを
 screen_y = world_y − view_top_y で画面に置く。GameView の held_piece・placed_pieces の Pose は
@@ -17,7 +18,7 @@ Renderer はゲームのルール（判定・状態遷移）を持たず、GameV
 
 対応REQ: REQ-001（AC-001-3）、REQ-002（AC-002-1〜AC-002-4, AC-002-7）、REQ-003（AC-003-1, AC-003-3）、
 REQ-004（AC-004-1〜AC-004-5）、REQ-005（AC-005-1）、REQ-006（AC-006-7, AC-006-13, AC-006-27）、
-REQ-008（AC-008-5, AC-008-11）、
+REQ-008（AC-008-3, AC-008-5, AC-008-10, AC-008-11）、REQ-009（AC-009-1, AC-009-3）、
 REQ-009（AC-009-3）、NFR-004（NFR-004-2）
 """
 
@@ -51,6 +52,20 @@ FLOOR_COLOR = QColor(85, 95, 85)  # 床
 GAME_HEADER_COLOR = QColor(50, 50, 60, 150)  # ゲーム画面の上部の帯（オブジェクトが透けて見えるよう半透明）
 TIME_COLOR = QColor(255, 255, 255)  # 残り時間（通常）
 TIME_WARNING_COLOR = QColor(255, 70, 70)  # 残り時間（残り5秒以下。AC-006-27）
+
+RESULT_SHADE_COLOR = QColor(0, 0, 0, 90)  # 勝敗の表示中にゲーム画面を少し暗くする
+RESULT_PANEL_COLOR = QColor(255, 255, 255, 235)
+RESULT_PANEL_BORDER_COLOR = QColor(50, 50, 60)
+WINNER_COLOR = QColor(200, 120, 0)
+LOSER_COLOR = QColor(70, 70, 80)
+
+# 勝敗の表示（仮の配置。requirements.md 4章の画面仕様が空欄のため）
+RESULT_PANEL_RECT = QRectF(290, 110, 700, 440)
+RESULT_WINNER_RECT = QRectF(290, 135, 700, 80)
+RESULT_LOSER_RECT = QRectF(290, 215, 700, 50)
+RESULT_MESSAGE_RECT = QRectF(310, 280, 660, 80)
+RESULT_WINS_RECT = QRectF(290, 365, 700, 50)
+RESULT_BUTTON_Y = 445
 
 GAME_STATES = (GameState.SCROLLING, GameState.AIMING, GameState.SIMULATING, GameState.RESULT)
 
@@ -93,6 +108,7 @@ _BUTTONS = {
     ),
     GameState.CAMERA_ERROR: (_button_at_center("再試行", "retry_camera", _CENTER_X, 420),),
     GameState.SELECT: (_button_at_center("撮り直し", "retake", _CENTER_X),),
+    GameState.RESULT: (_button_at_center("再対戦", "rematch", _CENTER_X, RESULT_BUTTON_Y),),
 }
 
 
@@ -194,6 +210,8 @@ class Renderer:
             self._draw_thumbnails(painter, view.thumbnails)
         elif view.state in GAME_STATES:
             self._draw_world(painter, view)
+            if view.state == GameState.RESULT:
+                self._draw_result(painter, view)
         if view.state != GameState.CAMERA_ERROR:
             self._draw_message(painter, view.message)
         for button in buttons_for(view):
@@ -207,8 +225,9 @@ class Renderer:
         painter.setPen(HEADER_TEXT_COLOR)
         painter.setFont(_font(28, bold=True))
         text_rect = HEADER_RECT.adjusted(24, 0, -24, 0)
-        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter,
-                         f"プレイヤー{view.turn_player}のターン")
+        # 勝敗の表示中は対戦が終わっているので、ターンではなく「対戦終了」と出す
+        turn_text = "対戦終了" if view.state == GameState.RESULT else f"プレイヤー{view.turn_player}のターン"
+        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, turn_text)
         painter.setFont(_font(24))
         wins_1, wins_2 = view.wins
         painter.drawText(text_rect, Qt.AlignRight | Qt.AlignVCenter,
@@ -242,6 +261,34 @@ class Renderer:
         if view.held_piece is not None:
             shape, pose = view.held_piece
             self._draw_piece(painter, shape, pose, top)
+
+    def _draw_result(self, painter: QPainter, view: GameView) -> None:
+        """勝者・敗者、崩壊の理由（result_message）、両者の勝利数（AC-008-3, AC-008-10, AC-009-3）。
+
+        ゲーム画面（T-080）の上に重ねる。「再対戦」ボタンは buttons_for で描く。
+        """
+        painter.fillRect(QRectF(0, 0, config.SCREEN_W, config.SCREEN_H), RESULT_SHADE_COLOR)
+        painter.setPen(QPen(RESULT_PANEL_BORDER_COLOR, 3))
+        painter.setBrush(RESULT_PANEL_COLOR)
+        painter.drawRoundedRect(RESULT_PANEL_RECT, 16, 16)
+        painter.setBrush(Qt.NoBrush)
+        if view.winner in (1, 2):
+            loser = 3 - view.winner
+            painter.setPen(WINNER_COLOR)
+            painter.setFont(_font(56, bold=True))
+            painter.drawText(RESULT_WINNER_RECT, Qt.AlignCenter, f"プレイヤー{view.winner}の勝ち！")
+            painter.setPen(LOSER_COLOR)
+            painter.setFont(_font(30, bold=True))
+            painter.drawText(RESULT_LOSER_RECT, Qt.AlignCenter, f"プレイヤー{loser}の負け")
+        if view.result_message:
+            painter.setPen(MESSAGE_COLOR)
+            painter.setFont(_font(28, bold=True))
+            painter.drawText(RESULT_MESSAGE_RECT, Qt.AlignCenter | Qt.TextWordWrap, view.result_message)
+        wins_1, wins_2 = view.wins
+        painter.setPen(TEXT_COLOR)
+        painter.setFont(_font(30))
+        painter.drawText(RESULT_WINS_RECT, Qt.AlignCenter,
+                         f"勝利数   プレイヤー1: {wins_1}   プレイヤー2: {wins_2}")
 
     def _draw_piece(self, painter: QPainter, shape: PieceShape, pose: Pose, view_top_y: float) -> None:
         """切り抜き画像を、重心がワールド座標 (pose.x, pose.y) に来るよう置き、重心のまわりに回して描く（D-10）。"""
