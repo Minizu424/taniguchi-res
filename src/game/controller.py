@@ -3,8 +3,8 @@
 T-062 で、画面の状態 GameState（design.md 5章）と、描画用のスナップショット
 GameView（design.md 3.3）のデータ型を定義した。
 T-064 で、GameController の対戦の開始とカメラの失敗・再試行を、T-066 で撮影・確認・撮り直し・
-候補の作成を、T-068 で候補の選択・ターン開始時のスクロール・落下前の操作の中継を実装した。
-落下・判定・ターン交代・再対戦は T-070 以降で追加する。
+候補の作成を、T-068 で候補の選択・ターン開始時のスクロール・落下前の操作の中継を、T-070 で落下・
+静止・ターン交代を実装した。崩壊と勝敗・再対戦は T-072 以降で追加する。
 
 対応REQ: REQ-001〜REQ-009
 """
@@ -71,7 +71,8 @@ class GameController:
     Camera・Extractor・world_factory・rng はコンストラクタで受け取る（design.md 9章 D-04）。
     T-064 では、対戦の開始（start）、撮影画面のカメラ映像（tick）、カメラの失敗と再試行
     （retry_camera）を、T-066 では撮影（shoot）・確認（confirm_shot）・撮り直し（retake）を、
-    T-068 では候補の選択（select_candidate）・スクロール・落下前の操作の中継を実装する。
+    T-068 では候補の選択（select_candidate）・スクロール・落下前の操作の中継を、T-070 では落下・静止・
+    ターン交代を実装する。
 
     - カメラは start() で開き、開いたまま使う。開けないとき、または撮影画面で映像が取れなくなったとき
       CAMERA_ERROR に移る（AC-002-4）。
@@ -84,6 +85,10 @@ class GameController:
       から AIMING にする（AC-006-9, AC-006-24）。スクロール中は操作を無視し、計時しない（AC-006-28）。
     - 落下前のオブジェクトの位置は、AimController ではゲーム画面座標、GameView ではワールド座標
       （world_y = screen_y + view_top_y。design.md 3.2・3.3）で扱う。
+    - 落下操作または時間切れで、その時点の位置・角度から add_piece する。2ターン目以降は先に resume()
+      で物理演算を再開する（AC-006-4, AC-006-14, AC-007-6）。
+    - SIMULATING では物理演算を進め、静止したら freeze() してターンを交代し、次のターンの撮影画面に
+      する（AC-001-2, AC-002-5, AC-007-6）。表示範囲は変えない（AC-006-23）。
     """
 
     def __init__(self, camera, extractor, world_factory: Callable, rng: random.Random, config) -> None:
@@ -104,6 +109,7 @@ class GameController:
         self._scroller = ViewScroller(config.MIN_GAP, config.SCROLL_SECONDS)
         self._held_shape: PieceShape | None = None
         self._aim: AimController | None = None
+        self._placed_shapes: dict[int, PieceShape] = {}  # add_piece の ID → 形状
 
     # --- 対戦の開始 ---
 
@@ -126,8 +132,13 @@ class GameController:
             if not self._scroller.is_scrolling():
                 self._state = GameState.AIMING  # 計時は AIMING の最初の update から（AC-006-13）
         elif self._state == GameState.AIMING:
-            # 落下（落下操作・時間切れ）の処理は T-070 で追加する
-            self._aim.update(dt)
+            if self._aim.update(dt):  # 落下操作または時間切れ（AC-006-4, AC-006-14）
+                self._drop_held_piece()
+        elif self._state == GameState.SIMULATING:
+            self._world.step(dt)
+            # 床との接触（崩壊）の判定は T-072 で追加する
+            if self._world.is_settled():
+                self._finish_turn()
         elif self._state == GameState.CAMERA:
             frame = self._camera.read()
             if frame is None:
@@ -237,9 +248,41 @@ class GameController:
             self._aim.wheel(angle_delta_y)
 
     def drop(self) -> None:
-        """落下操作（AC-006-4）。次の tick で落下する（落下の処理は T-070 で追加する）。"""
+        """落下操作（AC-006-4）。次の tick で落下する。"""
         if self._state == GameState.AIMING:
             self._aim.request_drop()
+
+    # --- 落下とターン交代 ---
+
+    def _drop_held_piece(self) -> None:
+        """落下前のオブジェクトを、その時点の位置・角度（ワールド座標）で物理演算に加える（AC-006-4）。
+
+        2ターン目以降は、止めていた物理演算を先に再開する（AC-007-6）。
+        """
+        shape, pose = self._held_piece_world()
+        if self._placed_shapes:
+            self._world.resume()
+        piece_id = self._world.add_piece(shape, pose)
+        self._placed_shapes[piece_id] = shape
+        self._aim = None
+        self._held_shape = None
+        self._state = GameState.SIMULATING
+
+    def _finish_turn(self) -> None:
+        """崩壊なしで判定が確定したとき、物理演算を止めてターンを交代し、撮影画面にする
+        （AC-001-2, AC-002-5, AC-007-6）。カメラは開いたままで、映像が取れなければ次の tick で
+        CAMERA_ERROR になる（AC-002-4）。"""
+        self._world.freeze()
+        self._turn.next_turn()
+        self._preview_frame = None
+        self._message = None
+        self._state = GameState.CAMERA
+
+    def _placed_pieces(self) -> list[tuple[PieceShape, Pose]]:
+        """物理演算中・積まれたオブジェクト（ワールド座標）。"""
+        if self._world is None:
+            return []
+        return [(self._placed_shapes[piece_id], pose) for piece_id, pose in self._world.poses().items()]
 
     def _held_piece_world(self) -> tuple[PieceShape, Pose] | None:
         """落下前のオブジェクトを、ワールド座標の Pose で返す（design.md 3.2）。"""
@@ -314,7 +357,7 @@ class GameController:
             message=self._message,
             view_top_y=self._view_top_y,
             held_piece=self._held_piece_world(),
-            placed_pieces=[],
+            placed_pieces=self._placed_pieces(),
             remaining_seconds=self._aim.remaining_seconds() if aiming else None,
             time_warning=self._aim.time_warning() if aiming else False,
             winner=None,
