@@ -5,6 +5,7 @@ GameController 用の偽物（tests/fakes.py）の動作を確認する。
 T-063: GameController 1: 対戦の開始とカメラの失敗・再試行。
 T-065: GameController 2: 撮影・確認・撮り直し・候補の作成。
 T-067: GameController 3: 選択・スクロール・落下前の操作。
+T-069: GameController 4: 落下・静止・ターン交代。
 """
 
 import dataclasses
@@ -18,7 +19,7 @@ import numpy as np
 from src.physics.world import Pose
 from src.shape.piece_shape import PieceShape
 from src.game import config
-from src.shape.piece_shape import build_piece_shape
+from src.shape.piece_shape import build_piece_shape, make_thumbnail
 from src.vision.extraction import Candidate, ExtractionResult
 from tests.fakes import FakeCamera, FakeExtractor, FakeWorld, FakeWorldFactory
 
@@ -679,6 +680,218 @@ class TestScrolling(AimingTestCase):
                 controller.tick(0.5)
                 self.assertEqual(controller.view().state, self.state("AIMING"))
                 self.assertEqual(controller.view().turn_player, chosen)
+
+
+
+# --- T-069 ---
+
+def pose_tuple(pose) -> tuple[float, float, float]:
+    return (pose.x, pose.y, pose.angle_deg)
+
+
+def placed_snapshot(view) -> list[tuple[float, float, float, float]]:
+    """placed_pieces を比べやすい形（形状の面積と Pose）にする。"""
+    return [(shape.area, *pose_tuple(pose)) for shape, pose in view.placed_pieces]
+
+
+class TurnTestCase(AimingTestCase):
+    @property
+    def world(self):
+        return self.fakes.world_factory.last
+
+    def aim_ready(self, controller, result=None, index=0):
+        """CAMERA から撮影・確定・選択して AIMING にする（スクロールがあれば終える）。"""
+        self.assertEqual(controller.view().state, self.state("CAMERA"))
+        self.fakes.extractor.result = make_result(2) if result is None else result
+        controller.tick(1 / 60)
+        controller.shoot()
+        controller.confirm_shot()
+        controller.select_candidate(index)
+        if controller.view().state == self.state("SCROLLING"):
+            controller.tick(config.SCROLL_SECONDS)
+        self.assertEqual(controller.view().state, self.state("AIMING"))
+
+    def drop_and_settle(self, controller):
+        """AIMING から落下させ、静止させてターンを終える（崩壊なし）。"""
+        controller.drop()
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("SIMULATING"))
+        self.world.settled = True
+        controller.tick(1 / 60)
+        self.world.settled = False
+
+    def play_turn(self, controller, result=None):
+        self.aim_ready(controller, result)
+        self.drop_and_settle(controller)
+
+    def start_match(self, chosen=1, tower_top_y=TOWER_TOP_NO_SCROLL):
+        controller = self.make_controller(frame=make_camera_frame(), chosen=chosen,
+                                          world_kwargs={"top_y": tower_top_y})
+        controller.start()
+        return controller
+
+
+class TestDrop(TurnTestCase):
+    """T-069: 落下。"""
+
+    def test_req_006_drop_goes_to_simulating_and_adds_piece_at_current_pose(self):
+        """REQ-006 AC-006-4: AIMING で drop() すると SIMULATING になり、その時点の位置・角度（ワールド座標）で add_piece が呼ばれる。"""
+        controller = self.start_match(tower_top_y=TOWER_TOP_SCROLL)  # view_top_y ≠ 0 で換算を確かめる
+        self.aim_ready(controller)
+        self.assertNotEqual(controller.view().view_top_y, 0.0)
+        controller.key_move(+1, False)
+        controller.wheel(120 * 2)
+        held_shape, held_pose = controller.view().held_piece  # ワールド座標
+        controller.drop()
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("SIMULATING"))
+        self.assertEqual(self.world.call_names().count("add_piece"), 1)
+        (added_shape, added_pose), = self.world.pieces.values()
+        self.assertIs(added_shape, held_shape)
+        self.assertAlmostEqual(added_pose.x, 640.0 + config.KEY_MOVE_PX, delta=1e-9)
+        self.assertAlmostEqual(added_pose.y, DROP_SCREEN_Y + controller.view().view_top_y, delta=1e-9)
+        self.assertAlmostEqual(added_pose.angle_deg, 2 * config.WHEEL_DEG_PER_NOTCH, delta=1e-9)
+        for got, expected in zip(pose_tuple(added_pose), pose_tuple(held_pose)):
+            self.assertAlmostEqual(got, expected, delta=1e-9)
+
+    def test_req_006_time_out_drops_like_drop(self):
+        """REQ-006 AC-006-14: 落下操作なしで制限時間が過ぎても、その時点の位置・角度で SIMULATING になる。"""
+        controller = self.start_match()
+        self.aim_ready(controller)
+        controller.key_move(-1, False)
+        held_pose = controller.view().held_piece[1]
+        for _ in range(int(config.TIME_LIMIT_SECONDS / 0.5) - 1):  # 29.5 秒
+            controller.tick(0.5)
+        self.assertEqual(controller.view().state, self.state("AIMING"))
+        self.assertNotIn("add_piece", self.world.call_names())
+        controller.tick(0.5)  # 計30秒
+        self.assertEqual(controller.view().state, self.state("SIMULATING"))
+        (_, added_pose), = self.world.pieces.values()
+        for got, expected in zip(pose_tuple(added_pose), pose_tuple(held_pose)):
+            self.assertAlmostEqual(got, expected, delta=1e-9)
+
+    def test_req_007_resume_before_add_piece_from_second_turn(self):
+        """REQ-007 AC-007-6: 2ターン目以降の落下では add_piece の前に resume() が呼ばれる。"""
+        controller = self.start_match()
+        self.play_turn(controller)
+        self.aim_ready(controller)
+        start = len(self.world.calls)
+        controller.drop()
+        controller.tick(1 / 60)
+        names = self.world.call_names()[start:]
+        self.assertIn("resume", names)
+        self.assertIn("add_piece", names)
+        self.assertLess(names.index("resume"), names.index("add_piece"))
+
+    def test_req_006_view_top_y_does_not_change_while_simulating(self):
+        """REQ-006 AC-006-23: SIMULATING 中は、タワーが高くなっても view_top_y が変わらない。"""
+        controller = self.start_match(tower_top_y=TOWER_TOP_SCROLL)
+        self.aim_ready(controller)
+        top = controller.view().view_top_y
+        controller.drop()
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("SIMULATING"))
+        self.world.top_y = 50.0  # 落下開始の高さのすぐ下まで積み上がった
+        for _ in range(60):
+            controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("SIMULATING"))
+        self.assertEqual(controller.view().view_top_y, top)
+
+    def test_req_001_view_has_turn_player_in_simulating(self):
+        """REQ-001 AC-001-3: SIMULATING の view() に turn_player が入っている。"""
+        for chosen in (1, 2):
+            with self.subTest(chosen=chosen):
+                controller = self.start_match(chosen=chosen)
+                self.aim_ready(controller)
+                controller.drop()
+                controller.tick(1 / 60)
+                self.assertEqual(controller.view().state, self.state("SIMULATING"))
+                self.assertEqual(controller.view().turn_player, chosen)
+
+
+class TestTurnChange(TurnTestCase):
+    """T-069: 静止とターン交代。"""
+
+    def test_req_001_settled_freezes_and_changes_turn_to_camera(self):
+        """REQ-001 AC-001-2, REQ-002 AC-002-5, REQ-007 AC-007-6: is_settled() が True で freeze()、ターン交代、CAMERA。"""
+        controller = self.start_match(chosen=1)
+        self.aim_ready(controller)
+        controller.drop()
+        controller.tick(1 / 60)
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("SIMULATING"))  # 静止するまで待つ
+        self.assertNotIn("freeze", self.world.call_names())
+        self.world.settled = True
+        controller.tick(1 / 60)
+        view = controller.view()
+        self.assertIn("freeze", self.world.call_names())
+        self.assertEqual(view.turn_player, 2)
+        self.assertEqual(view.state, self.state("CAMERA"))
+        self.assertIsNone(view.held_piece)
+        self.assertEqual(len(view.placed_pieces), 1)  # 積まれたオブジェクトは残る
+
+    def test_req_008_twenty_turns_without_collapse_do_not_end_match(self):
+        """REQ-008 AC-008-9: 崩壊しない限り、ターン交代を20回続けても RESULT にならない。"""
+        controller = self.start_match(chosen=2)
+        expected_player = 2
+        for turn in range(20):
+            self.assertEqual(controller.view().turn_player, expected_player)
+            self.play_turn(controller)
+            expected_player = 3 - expected_player
+            self.assertEqual(controller.view().state, self.state("CAMERA"), f"{turn + 1} ターン目の後")
+        self.assertEqual(controller.view().turn_player, expected_player)
+        self.assertEqual(len(controller.view().placed_pieces), 20)
+        self.assertEqual(controller.view().wins, (0, 0))
+
+    def test_req_002_camera_error_on_second_turn_keeps_match_state(self):
+        """REQ-002 AC-002-8: 2ターン目にカメラの映像が取れず CAMERA_ERROR になっても、表示中と再試行の前後で turn_player と placed_pieces が変わらない。"""
+        controller = self.start_match(chosen=1)
+        self.play_turn(controller)
+        self.assertEqual(controller.view().turn_player, 2)
+        before = placed_snapshot(controller.view())
+        self.assertEqual(len(before), 1)
+
+        self.fakes.camera.frame = None  # カメラの映像が取れなくなる
+        controller.tick(1 / 60)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA_ERROR"))
+        self.assertEqual(view.turn_player, 2)
+        self.assertEqual(placed_snapshot(view), before)
+        for _ in range(30):  # 表示中
+            controller.tick(1 / 60)
+        self.assertEqual(controller.view().turn_player, 2)
+        self.assertEqual(placed_snapshot(controller.view()), before)
+
+        self.fakes.camera.open_results = [False]  # 再試行に失敗
+        controller.retry_camera()
+        self.assertEqual(controller.view().state, self.state("CAMERA_ERROR"))
+        self.assertEqual(controller.view().turn_player, 2)
+        self.assertEqual(placed_snapshot(controller.view()), before)
+
+        self.fakes.camera.open_results = [True]  # 再試行に成功
+        self.fakes.camera.frame = make_camera_frame()
+        controller.retry_camera()
+        controller.tick(1 / 60)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA"))
+        self.assertEqual(view.turn_player, 2)
+        self.assertEqual(placed_snapshot(view), before)
+        self.assertNotIn("clear", self.world.call_names())
+
+    def test_req_002_second_turn_candidates_exclude_first_turn(self):
+        """REQ-002 AC-002-6: 2ターン目の SELECT の候補に1ターン目の候補が含まれない。"""
+        controller = self.start_match()
+        self.play_turn(controller, make_result(2))
+        second = ExtractionResult(candidates=[make_candidate(640, 480, 150)], method="yolo")
+        self.fakes.extractor.result = second
+        controller.tick(1 / 60)
+        controller.shoot()
+        controller.confirm_shot()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("SELECT"))
+        self.assertEqual(len(view.thumbnails), 1)
+        expected = make_thumbnail(build_piece_shape(second.candidates[0], config.SIZE_PARAMS))
+        np.testing.assert_array_equal(view.thumbnails[0], expected)
 
 
 if __name__ == "__main__":
