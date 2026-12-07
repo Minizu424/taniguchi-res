@@ -8,6 +8,7 @@
 - T-040: 物理演算の停止・再開（freeze, resume）と、位置（poses）・高さ（tower_top_y）・全消去（clear）
 - T-042: テスト用の配置ファイルの読み込み（load_layout）
 - T-044: テスト用の配置ファイル5種類（tests/data/layouts/）が読めること
+- T-045: 判定確定までの時間（NFR-003-1、シミュレーション時間）
 """
 
 import importlib
@@ -1321,6 +1322,78 @@ class TestLayoutFiles(unittest.TestCase):
                     area6 = 3.0 * cross.sum()
                     self.assertAlmostEqual(((x + x1) * cross).sum() / area6, 0.0, delta=1e-3)
                     self.assertAlmostEqual(((y + y1) * cross).sum() / area6, 0.0, delta=1e-3)
+
+
+# ---- T-045 のテスト用の補助 ----
+
+NFR_003_LIMIT = 10.0  # 落下操作から判定確定までの上限（秒、シミュレーション時間。NFR-003-1）
+STACK_SETTLE_WAIT_MAX = 10.0  # 積まれた状態を作るとき、積まれた物体が静止するまで待つ上限（秒）
+SETTLE_ANGULAR_LIMIT_DEG = 1.0  # 角速度の閾値（度/秒、AC-008-2）
+
+
+class TestJudgementTimeNfr003(unittest.TestCase):
+    """T-045: 判定確定までの時間（シミュレーション時間）（NFR-003-1、AC-007-7、DES-009, DES-010）。
+
+    design.md 5章のゲームの流れに合わせて、次の手順で調べる。
+      1. 配置ファイルの積まれた物体（最後の要素以外）を add_piece し、静止するまで step(1/60) で進める
+      2. freeze（判定確定、AC-007-6）→ resume（次のターンの落下操作、AC-007-6）
+      3. 最後の1個を add_piece し（落下操作）、step(1/60) を繰り返す
+    時間は 3 の add_piece から数える。床に触れた場合（has_floor_contact が True）は、静止の判定より先に
+    崩壊の判定になる（AC-008-8）ため失敗にせず、その配置をスキップとして報告する。
+    積まれた物体がない配置（(1)・(4)）は 1・2 を行わない（1ターン目は resume しない、5章 AIMING → SIMULATING）。
+    """
+
+    def setUp(self):
+        self.world_mod = load_world()
+
+    def build_stacked_world(self, case):
+        """配置ファイルの積まれた状態を作り、(world, 落とす形状, 落とす位置・角度) を返す。"""
+        layout = load_layout_module().load_layout(os.path.join(LAYOUTS_DIR, LAYOUT_FILES[case]))
+        world = self.world_mod.PhysicsWorld(self.world_mod.PhysicsConfig())
+        stacked, (shape, pose) = layout[:-1], layout[-1]
+        for stacked_shape, stacked_pose in stacked:
+            world.add_piece(stacked_shape, stacked_pose)
+        if stacked:
+            for _ in range(steps_for(STACK_SETTLE_WAIT_MAX)):
+                world.step(SETTLE_DT)
+                self.assertFalse(
+                    world.has_floor_contact(), f"{case}: 積まれた状態を作る途中で床に触れた（配置ファイルの不備）"
+                )
+                if world.is_settled():
+                    break
+            else:
+                self.fail(f"{case}: 積まれた状態が {STACK_SETTLE_WAIT_MAX} 秒以内に静止しない（配置ファイルの不備）")
+            world.freeze()  # 判定確定（AC-007-6）
+            world.resume()  # 次のターンの落下操作（AC-007-6）
+        return world, shape, pose
+
+    def test_nfr_003_settles_within_10_seconds_for_all_layouts(self):
+        """NFR-003-1 AC-007-7: 5種類の配置それぞれで、最後の1個を add_piece してから step(1/60) を繰り返すと、
+        床に触れなければ10秒（シミュレーション時間）以内に is_settled() が True になる。
+        静止と判定された時点で、全オブジェクトの角速度が 1度/秒 以下（AC-008-2）。"""
+        for case in LAYOUT_FILES:
+            with self.subTest(layout=case):
+                world, shape, pose = self.build_stacked_world(case)
+                world.add_piece(shape, pose)  # 落下操作（AC-006-4）。ここから時間を数える
+                settled_at = None
+                for i in range(steps_for(NFR_003_LIMIT)):
+                    world.step(SETTLE_DT)
+                    if world.has_floor_contact():
+                        self.skipTest(
+                            f"{case}: 落下から {(i + 1) * SETTLE_DT:.3f} 秒で床に触れた（崩壊、AC-008-8）"
+                        )
+                    if world.is_settled():
+                        settled_at = (i + 1) * SETTLE_DT
+                        break
+                self.assertIsNotNone(
+                    settled_at, f"{case}: 落下から {NFR_003_LIMIT} 秒以内に is_settled が True にならない"
+                )
+                angular = [p["angular_speed_deg"] for p in inspect_physics_internals(world)["pieces"]]
+                self.assertLessEqual(
+                    max(angular),
+                    SETTLE_ANGULAR_LIMIT_DEG,
+                    f"{case}: 静止と判定された時点（{settled_at:.3f} 秒）で角速度が 1度/秒 を超える物体がある",
+                )
 
 
 if __name__ == "__main__":
