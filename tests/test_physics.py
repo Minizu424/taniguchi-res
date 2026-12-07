@@ -5,6 +5,7 @@
 - T-034: 凹形状の衝突・押されたオブジェクトの移動・質量と材質
 - T-036: 床との接触の判定（has_floor_contact）
 - T-038: 静止の判定（is_settled）と休止
+- T-040: 物理演算の停止・再開（freeze, resume）と、位置（poses）・高さ（tower_top_y）・全消去（clear）
 """
 
 import importlib
@@ -362,10 +363,10 @@ POSITION_MATCH_TOL = 1e-6  # 内部の物体と poses() の ID を位置で対�
 
 
 def inspect_physics_internals(world):
-    """PhysicsWorld の内部の pymunk オブジェクトを読み出す（T-034 (4)(5)、T-038 (3)、案B）。
+    """PhysicsWorld の内部の pymunk オブジェクトを読み出す（T-034 (4)(5)、T-038 (3)、T-040 (2)、案B）。
 
     DES-009 の公開インタフェースには質量・摩擦係数・反発係数・休止（スリープ）の
-    有無を読み出す方法がないため、テストで内部（pymunk の空間）を参照するのは
+    有無・速度・角速度を読み出す方法がないため、テストで内部（pymunk の空間）を参照するのは
     この関数1か所だけにする。内部の実装が変わったときは、この関数だけを直す。
 
     戻り値:
@@ -374,6 +375,8 @@ def inspect_physics_internals(world):
         - mass: 質量
         - materials: 物体が持つ全衝突形状の (摩擦係数, 反発係数) のリスト
         - sleeping: 休止中かどうか（T-038）
+        - speed: 並進速度の大きさ（px/秒、T-040）
+        - angular_speed_deg: 角速度の大きさ（度/秒、T-040）
       static_shapes: 静的な衝突形状（土台・床）ごとの dict のリスト
         - bbox: (x_min, y_min, x_max, y_max) ワールド座標
         - material: (摩擦係数, 反発係数)
@@ -394,6 +397,8 @@ def inspect_physics_internals(world):
                     (float(s.friction), float(s.elasticity)) for s in body.shapes
                 ],
                 "sleeping": bool(body.is_sleeping),
+                "speed": float(body.velocity.length),
+                "angular_speed_deg": abs(float(np.degrees(body.angular_velocity))),
             }
         )
     static_shapes = []
@@ -929,6 +934,207 @@ class TestPhysicsWorldSettle(unittest.TestCase):
         sleeping = sleeping_states(self.world)
         self.assertEqual(len(sleeping), 1)
         self.assertTrue(all(sleeping), f"{SLEEP_WAIT_MAX} 秒進めても休止しない")
+
+
+# ---- T-040 のテスト用の補助 ----
+
+MOVING_SECONDS = 0.375  # freeze する前に進める時間（秒）。落下中・回転中のオブジェクトがある時点
+TILT_DEG = 20.0  # 土台の角に当たって回転させるため、傾けて落とす正方形の角度（度）
+TILTED_DROP_Y = 480.0  # 傾けた正方形を放す重心 y（約 0.3 秒で土台に当たり、その後回転する）
+FREE_FALL_START_Y = 100.0  # 土台の外（x = 200）で自由落下させる正方形の重心 y
+FROZEN_STEP_DTS = (1 / 120, 1 / 60, 1 / 30, 0.1, 0.5, 1.0)  # freeze 中に step に渡す dt（秒）
+FROZEN_STEP_REPEAT = 10  # freeze 中に FROZEN_STEP_DTS を繰り返す回数
+MOVING_SPEED_MIN = 10.0  # 「動いている」とみなす並進速度の下限（px/秒。settle_speed 2.0 より十分大きい）
+MOVING_ANGULAR_SPEED_MIN = 10.0  # 「回転している」とみなす角速度の下限（度/秒。1.0 より十分大きい）
+RESUMED_FALL_SECONDS = 0.2  # resume 後に進めて、落下距離を確かめる時間（秒）
+TOWER_TOL_PX = 1.0  # tower_top_y の許容誤差（px、T-040 (4)）
+BIG_SIDE = 100.0  # 高さ 100 の正方形の一辺（px）
+BASE_TOP_Y = 550.0  # 土台の上面（3.2）
+
+
+class TestPhysicsWorldFreezePosesTowerClear(unittest.TestCase):
+    """T-040: 物理演算の停止・再開と、位置・高さ・全消去
+    （DES-009、REQ-007 AC-007-6、REQ-006 AC-006-9 の前提、REQ-009 AC-009-1）。
+
+    5章の状態遷移: SIMULATING で is_settled が True → freeze（撮影画面の間は止める）→
+    次のターンの落下操作で resume → add_piece。再対戦では clear で全オブジェクトを取り除く。
+    """
+
+    def setUp(self):
+        self.world_mod = load_world()
+        self.config = self.world_mod.PhysicsConfig()
+        self.world = self.world_mod.PhysicsWorld(self.config)
+
+    def add(self, vertices, x, y, angle_deg=0.0):
+        return self.world.add_piece(
+            make_polygon_shape(vertices), self.world_mod.Pose(x, y, angle_deg)
+        )
+
+    def add_moving_pieces(self):
+        """落下中の正方形（土台の外）と、土台の角に当たって回転中の正方形を作り、
+        MOVING_SECONDS 進めた状態にする。(落下中の ID, 回転中の ID) を返す。"""
+        square = rect_vertices(SQUARE_SIDE, SQUARE_SIDE)
+        falling_id = self.add(square, 200.0, FREE_FALL_START_Y)
+        tilted_id = self.add(square, 640.0, TILTED_DROP_Y, TILT_DEG)
+        self.world.step(MOVING_SECONDS)
+        return falling_id, tilted_id
+
+    def assert_poses_equal(self, actual, expected):
+        """poses() の結果が ID・位置・角度とも完全に一致することを確認する。"""
+        self.assertEqual(set(actual), set(expected))
+        for piece_id, pose in expected.items():
+            with self.subTest(piece_id=piece_id):
+                self.assertEqual(actual[piece_id].x, pose.x)
+                self.assertEqual(actual[piece_id].y, pose.y)
+                self.assertEqual(actual[piece_id].angle_deg, pose.angle_deg)
+
+    # (1) AC-007-6
+    def test_req_007_poses_do_not_change_while_frozen(self):
+        """REQ-007 AC-007-6: 動いているオブジェクトがあっても、freeze 中は step を何回
+        （いろいろな dt で）呼んでも poses() が変わらない。"""
+        self.add_moving_pieces()
+        # 前提: freeze する直前は動いている（止まっているから変わらないのではない）
+        speeds = [p["speed"] for p in inspect_physics_internals(self.world)["pieces"]]
+        self.assertGreater(max(speeds), MOVING_SPEED_MIN)
+
+        self.world.freeze()
+        frozen = self.world.poses()
+        for _ in range(FROZEN_STEP_REPEAT):
+            for dt in FROZEN_STEP_DTS:
+                self.world.step(dt)
+                self.assert_poses_equal(self.world.poses(), frozen)
+
+    def test_req_007_resting_tower_does_not_change_while_frozen(self):
+        """REQ-007 AC-007-6: 静止の確定後（5章: is_settled が True → freeze）、撮影画面の間
+        step を呼び続けても、積まれたオブジェクトの poses() が変わらない。"""
+        self.add(rect_vertices(SQUARE_SIDE, SQUARE_SIDE), 640.0, BASE_TOP_Y - HALF)
+        self.add(rect_vertices(120.0, 30.0), 650.0, BASE_TOP_Y - SQUARE_SIDE - 15.0 - 1.0)
+        self.world.step(SETTLE_SECONDS)
+        self.world.freeze()
+        frozen = self.world.poses()
+        for _ in range(steps_for(SETTLE_SECONDS)):
+            self.world.step(SETTLE_DT)
+        self.assert_poses_equal(self.world.poses(), frozen)
+
+    # (2) AC-007-6
+    def test_req_007_resume_sets_all_velocities_to_zero(self):
+        """REQ-007 AC-007-6: 動いているオブジェクト（落下中・回転中）を freeze → resume すると、
+        再開した時点で全オブジェクトの速度・角速度が0になっている。"""
+        self.add_moving_pieces()
+        before = inspect_physics_internals(self.world)["pieces"]
+        # 前提: freeze する直前は、落下している物体と回転している物体がある
+        self.assertGreater(max(p["speed"] for p in before), MOVING_SPEED_MIN)
+        self.assertGreater(max(p["angular_speed_deg"] for p in before), MOVING_ANGULAR_SPEED_MIN)
+
+        self.world.freeze()
+        self.world.resume()
+        after = inspect_physics_internals(self.world)["pieces"]
+        self.assertEqual(len(after), 2)
+        for k, piece in enumerate(after):
+            with self.subTest(piece=k):
+                self.assertEqual(piece["speed"], 0.0)
+                self.assertEqual(piece["angular_speed_deg"], 0.0)
+
+    def test_req_007_resumed_piece_falls_again_from_rest(self):
+        """REQ-007 AC-007-6: 落下中の正方形を freeze → resume した後、step すると再び動き出し、
+        落下距離は静止から落とした場合の ½×900×t²（誤差5%以内）になる
+        （freeze 前の速度を持ち越していない）。"""
+        falling_id, _ = self.add_moving_pieces()
+        self.world.freeze()
+        self.world.resume()
+        start_y = self.world.poses()[falling_id].y
+        self.world.step(RESUMED_FALL_SECONDS)
+        fallen = self.world.poses()[falling_id].y - start_y
+        expected = 0.5 * 900.0 * RESUMED_FALL_SECONDS ** 2  # 18px（速度を持ち越すと約 85px）
+        self.assertAlmostEqual(fallen, expected, delta=expected * 0.05)
+
+    # (3) DES-009 poses
+    def test_req_007_poses_returns_pose_for_each_id_from_add_piece(self):
+        """REQ-007（DES-009）: poses() が add_piece で返した ID ごとに、その位置・角度を返す
+        （step する前は add_piece に渡した Pose のまま）。"""
+        placements = [
+            (rect_vertices(SQUARE_SIDE, SQUARE_SIDE), self.world_mod.Pose(300.0, 100.0, 0.0)),
+            (rect_vertices(120.0, 30.0), self.world_mod.Pose(640.0, 150.0, 30.0)),
+            (centered_vertices(U_RAW), self.world_mod.Pose(1000.0, 200.0, -45.0)),
+        ]
+        expected = {}
+        for vertices, pose in placements:
+            piece_id = self.world.add_piece(make_polygon_shape(vertices), pose)
+            expected[piece_id] = pose
+        self.assertEqual(len(expected), len(placements))  # ID がすべて異なる
+
+        poses = self.world.poses()
+        self.assertEqual(set(poses), set(expected))
+        for piece_id, pose in expected.items():
+            with self.subTest(piece_id=piece_id):
+                self.assertAlmostEqual(poses[piece_id].x, pose.x, delta=POSITION_MATCH_TOL)
+                self.assertAlmostEqual(poses[piece_id].y, pose.y, delta=POSITION_MATCH_TOL)
+                self.assertAlmostEqual(
+                    poses[piece_id].angle_deg, pose.angle_deg, delta=POSITION_MATCH_TOL
+                )
+
+    # (4) AC-006-9 の前提
+    def test_req_006_tower_top_y_is_base_top_when_no_pieces(self):
+        """REQ-006（AC-006-9 の前提）: オブジェクトがないとき tower_top_y() は土台の上面 550。"""
+        self.assertAlmostEqual(self.world.tower_top_y(), BASE_TOP_Y, delta=TOWER_TOL_PX)
+
+    def test_req_006_tower_top_y_with_100px_square_on_base_is_450(self):
+        """REQ-006（AC-006-9 の前提）: 高さ 100 の正方形を土台に載せたら tower_top_y() は 450（誤差1px）。"""
+        self.add(rect_vertices(BIG_SIDE, BIG_SIDE), 640.0, BASE_TOP_Y - BIG_SIDE / 2 - 20.0)
+        self.world.step(SETTLE_SECONDS)
+        self.assertAlmostEqual(
+            self.world.tower_top_y(), BASE_TOP_Y - BIG_SIDE, delta=TOWER_TOL_PX
+        )
+
+    def test_req_006_tower_top_y_is_highest_point_of_rotated_piece(self):
+        """REQ-006（AC-006-9 の前提）: 45度回転した正方形（高さ 100）では、tower_top_y() は
+        重心や回転前の上辺ではなく、回転後の最も高い点（角）の y になる。"""
+        center_y = 300.0
+        self.add(rect_vertices(BIG_SIDE, BIG_SIDE), 640.0, center_y, 45.0)
+        # step しないので動かない。最も高い点は重心の (100/2)×√2 上
+        expected = center_y - (BIG_SIDE / 2) * np.sqrt(2.0)  # 約 229.3（回転を無視すると 250）
+        self.assertAlmostEqual(self.world.tower_top_y(), expected, delta=TOWER_TOL_PX)
+
+    # (5) AC-009-1
+    def test_req_009_clear_removes_all_pieces(self):
+        """REQ-009 AC-009-1: clear() の後は poses() が空で、tower_top_y() は土台の上面 550 に戻る。"""
+        self.add(rect_vertices(BIG_SIDE, BIG_SIDE), 640.0, BASE_TOP_Y - BIG_SIDE / 2)
+        self.add(rect_vertices(SQUARE_SIDE, SQUARE_SIDE), 100.0, 400.0)
+        self.world.step(SETTLE_SECONDS)
+        self.world.clear()
+        self.assertEqual(self.world.poses(), {})
+        self.assertAlmostEqual(self.world.tower_top_y(), BASE_TOP_Y, delta=TOWER_TOL_PX)
+        # step しても何も現れない
+        self.world.step(1.0)
+        self.assertEqual(self.world.poses(), {})
+
+    def test_req_009_base_remains_after_clear(self):
+        """REQ-009 AC-009-1: clear() の後も土台は残り、新しく落とした正方形が土台の上面で止まる。"""
+        self.add(rect_vertices(BIG_SIDE, BIG_SIDE), 640.0, BASE_TOP_Y - BIG_SIDE / 2)
+        self.world.step(SETTLE_SECONDS)
+        self.world.clear()
+
+        piece_id = self.add(rect_vertices(SQUARE_SIDE, SQUARE_SIDE), 640.0, 400.0)
+        self.world.step(SETTLE_SECONDS)
+        poses = self.world.poses()
+        self.assertEqual(set(poses), {piece_id})  # 世界には新しい正方形だけ
+        self.assertAlmostEqual(poses[piece_id].x, 640.0, delta=REST_TOL_PX)
+        self.assertAlmostEqual(poses[piece_id].y, BASE_TOP_Y - HALF, delta=REST_TOL_PX)
+        self.assertFalse(self.world.has_floor_contact())
+
+    def test_req_009_floor_remains_after_clear(self):
+        """REQ-009 AC-009-1: clear() の後も床は残り、土台の外に落とした正方形が床（y 700）で止まり、
+        床との接触が判定される。"""
+        self.add(rect_vertices(SQUARE_SIDE, SQUARE_SIDE), 100.0, 400.0)
+        self.world.step(SETTLE_SECONDS)
+        self.world.clear()
+
+        piece_id = self.add(rect_vertices(SQUARE_SIDE, SQUARE_SIDE), 100.0, 400.0)
+        self.world.step(SETTLE_SECONDS)
+        pose = self.world.poses()[piece_id]
+        self.assertAlmostEqual(pose.x, 100.0, delta=REST_TOL_PX)
+        self.assertAlmostEqual(pose.y, FLOOR_Y - HALF, delta=REST_TOL_PX)
+        self.assertTrue(self.world.has_floor_contact())
 
 
 if __name__ == "__main__":
