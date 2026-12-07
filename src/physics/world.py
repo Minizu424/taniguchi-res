@@ -5,6 +5,7 @@
 - T-035: 凹形状の凸多角形への分解、めり込みの許容量（collision_slop）
 - T-037: 床との接触の判定（has_floor_contact）
 - T-039: 静止の判定（is_settled）と休止（スリープ）
+- T-041: 物理演算の停止・再開（freeze, resume）、高さ（tower_top_y）、全消去（clear）
 
 座標はワールド座標（y 下向き、重力は +y 方向）。角度は度で、正が右回り。
 y 下向きの座標系では、pymunk の角度（ラジアン、数学的に正の回転）と向きが一致する。
@@ -143,6 +144,7 @@ class PhysicsWorld:
         self._next_id = 0
         self._pending_time = 0.0  # まだ進めていない時間（秒）。step で持ち越す
         self._settle_time = 0.0  # 静止の条件を満たし続けている時間（秒、AC-008-2）
+        self._frozen = False  # freeze 中か（AC-007-6）
         self._add_floor()
         self._add_base()
 
@@ -209,7 +211,11 @@ class PhysicsWorld:
         残り（端数）は次の呼び出しに持ち越す。浮動小数点の誤差で回数が1回少なく
         ならないよう、比較には許容誤差 STEP_EPS を入れる。
         step_dt 刻みで1回進めるごとに、静止の継続時間を数える（AC-008-2, AC-008-7）。
+        freeze 中は何もしない。持ち越す時間に dt を足さず、静止の継続時間も変えないので、
+        resume の後に freeze 中の時間がまとめて進むことはない（AC-007-6）。
         """
+        if self._frozen:
+            return
         step_dt = self._config.step_dt
         self._pending_time += dt
         while self._pending_time >= step_dt - STEP_EPS:
@@ -283,3 +289,52 @@ class PhysicsWorld:
             )
             for piece_id, body in self._bodies.items()
         }
+
+    def freeze(self) -> None:
+        """物理演算を停止する（DES-009、AC-007-6）。freeze 中は step を呼んでも位置・角度が変わらない。"""
+        self._frozen = True
+
+    def resume(self) -> None:
+        """全オブジェクトの速度・角速度を0にしてから物理演算を再開する（DES-009、AC-007-6）。
+
+        休止（スリープ）中の物体も速度を0にしたうえで起こす。起こさないと、
+        支えが変わっても休止したまま動かないことがあるため（AC-007-7）。
+        """
+        for body in self._bodies.values():
+            body.velocity = (0.0, 0.0)
+            body.angular_velocity = 0.0
+            body.activate()
+        self._frozen = False
+
+    def tower_top_y(self) -> float:
+        """土台より上の全オブジェクトのうち最も高い点のワールド y を返す（DES-009、AC-006-9 の前提）。
+
+        回転を考えるため、各衝突形状の頂点をワールド座標に移して比べる。凸多角形に分解した
+        衝突形状の頂点の最小値は、元の形状（凹形状も含む）の最も高い点と一致する。
+        分解に失敗して凸包にした場合も、凸包の最も高い点は元の形状と一致する。
+        最も高い点の y と土台の上面（base_rect の y）のうち小さいほうを返すので、
+        戻り値は土台の上面を超えない（床の上にしかオブジェクトがないときも土台の上面）。
+        オブジェクトがなければ土台の上面を返す。
+        """
+        top = float(self._config.base_rect[1])
+        for body in self._bodies.values():
+            for shape in body.shapes:
+                for v in shape.get_vertices():
+                    y = body.local_to_world(v).y
+                    if y < top:
+                        top = y
+        return float(top)
+
+    def clear(self) -> None:
+        """全オブジェクトを取り除く（DES-009、AC-009-1）。土台と床は残す。
+
+        静止の継続時間と持ち越した時間を0に戻し、freeze も解除する。
+        ID は0から振り直さず、続きの番号を使う（取り除いたオブジェクトの ID が
+        新しいオブジェクトを指すことがないようにするため）。
+        """
+        for body in self._bodies.values():
+            self._space.remove(body, *body.shapes)
+        self._bodies.clear()
+        self._settle_time = 0.0
+        self._pending_time = 0.0
+        self._frozen = False
