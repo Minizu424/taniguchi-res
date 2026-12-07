@@ -4,7 +4,7 @@ T-062 で、画面の状態 GameState（design.md 5章）と、描画用のス�
 GameView（design.md 3.3）のデータ型を定義した。
 T-064 で、GameController の対戦の開始とカメラの失敗・再試行を、T-066 で撮影・確認・撮り直し・
 候補の作成を、T-068 で候補の選択・ターン開始時のスクロール・落下前の操作の中継を、T-070 で落下・
-静止・ターン交代を、T-072 で崩壊と勝敗を実装した。再対戦は T-074 で追加する。
+静止・ターン交代を、T-072 で崩壊と勝敗を、T-074 で再対戦を実装した。
 
 対応REQ: REQ-001〜REQ-009
 """
@@ -74,7 +74,7 @@ class GameController:
     T-064 では、対戦の開始（start）、撮影画面のカメラ映像（tick）、カメラの失敗と再試行
     （retry_camera）を、T-066 では撮影（shoot）・確認（confirm_shot）・撮り直し（retake）を、
     T-068 では候補の選択（select_candidate）・スクロール・落下前の操作の中継を、T-070 では落下・静止・
-    ターン交代を、T-072 では崩壊と勝敗を実装する。
+    ターン交代を、T-072 では崩壊と勝敗を、T-074 では再対戦（rematch）を実装する。
 
     - カメラは start() で開き、開いたまま使う。開けないとき、または撮影画面で映像が取れなくなったとき
       CAMERA_ERROR に移る（AC-002-4）。
@@ -93,6 +93,8 @@ class GameController:
       する（AC-001-2, AC-002-5, AC-007-6）。表示範囲は変えない（AC-006-23）。
     - SIMULATING で床に触れたら、静止を待たずに崩壊とし、ターンプレイヤーを敗者として RESULT にする
       （AC-008-1, AC-008-3, AC-008-8, AC-009-4）。RESULT では再対戦以外の操作を受け付けない（AC-008-4）。
+    - 再対戦では、新しいワールドを作って積まれたオブジェクトと撮影済みの物体をすべて破棄し、表示範囲を
+      初期値に戻し、先攻を決め直して撮影画面から始める。勝利数は保持する（AC-009-1〜AC-009-3, AC-009-5）。
     """
 
     def __init__(self, camera, extractor, world_factory: Callable, rng: random.Random, config) -> None:
@@ -121,11 +123,35 @@ class GameController:
 
     def start(self) -> None:
         """アプリ起動時に呼ぶ。先攻を rng.choice([1, 2]) で決め、撮影画面を開く（AC-001-1, AC-002-5）。"""
-        self._turn.start_match()
-        self._world = self._world_factory()
-        self._view_top_y = 0.0
+        self._reset_match()
         self._started = True
         self._open_camera()
+
+    def rematch(self) -> None:
+        """RESULT のとき、新しい対戦を始める（AC-009-1, AC-009-2）。ほかの状態では無視する。
+
+        積まれたオブジェクト・撮影済みの物体をすべて破棄し、先攻を決め直して撮影画面にする（AC-001-1）。
+        勝利数は保持する（AC-009-3, AC-009-5）。カメラは開いたままで、映像が取れなければ次の tick で
+        CAMERA_ERROR になる（AC-002-4）。
+        """
+        if self._state != GameState.RESULT:
+            return
+        self._reset_match()
+        self._state = GameState.CAMERA
+
+    def _reset_match(self) -> None:
+        """対戦の状態を初期化する（勝利数は TurnManager が保持する）。"""
+        self._turn.start_match()
+        self._world = self._world_factory()  # 新しいワールド（土台と床だけ）
+        self._placed_shapes = {}
+        self._view_top_y = 0.0  # design.md 3.2 の初期値
+        self._discard_shot()
+        self._aim = None
+        self._held_shape = None
+        self._preview_frame = None
+        self._message = None
+        self._winner = None
+        self._result_message = None
 
     # --- 毎フレーム ---
 
