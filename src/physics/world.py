@@ -3,6 +3,7 @@
 - T-031: データ型 Pose と PhysicsConfig
 - T-033: PhysicsWorld のコンストラクタ（床と土台）、add_piece、step、poses
 - T-035: 凹形状の凸多角形への分解、めり込みの許容量（collision_slop）
+- T-037: 床との接触の判定（has_floor_contact）
 
 座標はワールド座標（y 下向き、重力は +y 方向）。角度は度で、正が右回り。
 y 下向きの座標系では、pymunk の角度（ラジアン、数学的に正の回転）と向きが一致する。
@@ -202,6 +203,30 @@ class PhysicsWorld:
         # 許容誤差の分だけ早めに進めたときに残るごく小さな負の値は 0 にする
         if self._pending_time < 0.0:
             self._pending_time = 0.0
+
+    def has_floor_contact(self) -> bool:
+        """add_piece したオブジェクトのいずれかが床に接触しているか（DES-009、AC-008-1, AC-008-6, AC-008-8）。
+
+        pymunk の接触情報（arbiter）で、オブジェクトの衝突形状と床の衝突形状の接触を調べる。
+        - 床と土台はどちらも space.static_body に付いているため、物体ではなく衝突形状
+          （self._floor）で床を見分ける。土台・他のオブジェクトとの接触は含めない。
+        - 直前の step で床と触れていれば True になる（静止を待たない。AC-008-8）。
+        - 休止（スリープ）中の物体も接触情報を保持しているため、正しく判定できる（AC-007-7）。
+        - add_piece していない形状は世界にないので対象にならない（AC-008-6）。
+        """
+        floor = self._floor
+        touching = False
+
+        def check(arbiter):
+            nonlocal touching
+            if floor in arbiter.shapes and arbiter.contact_point_set.points:
+                touching = True
+
+        for body in self._bodies.values():
+            body.each_arbiter(check)
+            if touching:
+                return True
+        return False
 
     def poses(self) -> dict[int, Pose]:
         """全オブジェクトの位置・角度を ID ごとに返す（DES-009）。"""
