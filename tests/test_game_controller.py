@@ -7,6 +7,7 @@ T-065: GameController 2: 撮影・確認・撮り直し・候補の作成。
 T-067: GameController 3: 選択・スクロール・落下前の操作。
 T-069: GameController 4: 落下・静止・ターン交代。
 T-071: GameController 5: 崩壊と勝敗。
+T-073: GameController 6: 再対戦。
 """
 
 import dataclasses
@@ -725,6 +726,14 @@ class TurnTestCase(AimingTestCase):
         self.aim_ready(controller, result)
         self.drop_and_settle(controller)
 
+    def collapse(self, controller):
+        """AIMING から落下させ、床に触れさせて崩壊させる（静止はしていない）。"""
+        controller.drop()
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("SIMULATING"))
+        self.world.floor_contact = True
+        controller.tick(1 / 60)
+
     def start_match(self, chosen=1, tower_top_y=TOWER_TOP_NO_SCROLL):
         controller = self.make_controller(frame=make_camera_frame(), chosen=chosen,
                                           world_kwargs={"top_y": tower_top_y})
@@ -904,14 +913,6 @@ COLLAPSE_MESSAGE = "オブジェクトが床に落ちたため崩壊しました
 class TestCollapse(TurnTestCase):
     """T-071: 崩壊と勝敗。"""
 
-    def collapse(self, controller):
-        """AIMING から落下させ、床に触れさせて崩壊させる（静止はしていない）。"""
-        controller.drop()
-        controller.tick(1 / 60)
-        self.assertEqual(controller.view().state, self.state("SIMULATING"))
-        self.world.floor_contact = True
-        controller.tick(1 / 60)
-
     def test_req_008_floor_contact_goes_to_result_without_waiting_for_settle(self):
         """REQ-008 AC-008-1, AC-008-8: SIMULATING で has_floor_contact() が True なら、is_settled() が False でも RESULT。"""
         controller = self.start_match()
@@ -1015,6 +1016,132 @@ class TestCollapse(TurnTestCase):
                 self.collapse(controller)
                 self.assertEqual(controller.view().state, self.state("RESULT"))
                 self.assertEqual(controller.view().turn_player, chosen)
+
+
+
+# --- T-073 ---
+
+class TestRematch(TurnTestCase):
+    """T-073: 再対戦。"""
+
+    def finish_match(self, chosen=1, tower_top_y=TOWER_TOP_NO_SCROLL, turns_before=1):
+        """turns_before ターン崩壊なしで続けた後、次のターンで崩壊させて RESULT にする。"""
+        controller = self.start_match(chosen=chosen, tower_top_y=tower_top_y)
+        for _ in range(turns_before):
+            self.play_turn(controller)
+        self.aim_ready(controller)
+        self.collapse(controller)
+        self.assertEqual(controller.view().state, self.state("RESULT"))
+        return controller
+
+    def placed_count(self) -> int:
+        """今のワールドに積まれたオブジェクトの数（新しく作られたワールドなら0）。"""
+        return len(self.fakes.world_factory.last.poses())
+
+    def test_req_009_rematch_clears_tower_and_goes_to_camera(self):
+        """REQ-009 AC-009-1: RESULT で rematch() すると placed_pieces が空になり、ワールドが新しく作られるか clear() され、CAMERA になる。"""
+        controller = self.finish_match(turns_before=2)
+        self.assertEqual(len(controller.view().placed_pieces), 3)
+        first_world = self.fakes.world_factory.worlds[0]
+        controller.rematch()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA"))
+        self.assertEqual(view.placed_pieces, [])
+        new_world = len(self.fakes.world_factory.worlds) == 2
+        cleared = "clear" in first_world.call_names()
+        self.assertTrue(new_world or cleared)
+        self.assertEqual(self.placed_count(), 0)
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("CAMERA"))
+        self.assertIsNone(controller.view().winner)
+        self.assertIsNone(controller.view().result_message)
+
+    def test_req_009_rematch_resets_view_range(self):
+        """REQ-009 AC-009-1（design.md 3.2）: 新しい対戦は、表示範囲を初期値（view_top_y = 0）に戻して始める。"""
+        controller = self.finish_match(tower_top_y=TOWER_TOP_SCROLL, turns_before=0)
+        self.assertNotEqual(controller.view().view_top_y, 0.0)
+        controller.rematch()
+        self.assertEqual(controller.view().view_top_y, 0.0)
+
+    def test_req_009_rematch_discards_previous_objects(self):
+        """REQ-009 AC-009-2: 前回の候補・サムネイル・撮影画像が view() に残らず、新しく撮影したものだけが候補になる。"""
+        controller = self.finish_match()
+        controller.rematch()
+        view = controller.view()
+        self.assertIsNone(view.shot_image)
+        self.assertEqual(view.thumbnails, [])
+        self.assertIsNone(view.held_piece)
+        self.assertIsNone(view.message)
+        second = ExtractionResult(candidates=[make_candidate(640, 480, 150)], method="yolo")
+        self.fakes.extractor.result = second
+        controller.tick(1 / 60)
+        controller.shoot()
+        controller.confirm_shot()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("SELECT"))
+        self.assertEqual(len(view.thumbnails), 1)
+        expected = make_thumbnail(build_piece_shape(second.candidates[0], config.SIZE_PARAMS))
+        np.testing.assert_array_equal(view.thumbnails[0], expected)
+
+    def test_req_001_rematch_decides_first_player_again_with_rng(self):
+        """REQ-001 AC-001-1: 再対戦の先攻は rng.choice([1, 2]) で新しく決まる。"""
+        for first, second in ((1, 1), (1, 2), (2, 1), (2, 2)):
+            with self.subTest(first=first, second=second):
+                controller = self.finish_match(chosen=first, turns_before=0)
+                self.fakes.rng.chosen = second
+                controller.rematch()
+                self.assertEqual(self.fakes.rng.choice_args, [[1, 2], [1, 2]])
+                self.assertEqual(controller.view().turn_player, second)
+
+    def test_req_009_wins_are_kept_across_rematch(self):
+        """REQ-009 AC-009-3, AC-009-5: 勝利数は0に戻らず、RESULT・対戦中の view().wins に入っている。"""
+        controller = self.finish_match(chosen=1, turns_before=0)  # プレイヤー1が崩壊 → 2の勝ち
+        self.assertEqual(controller.view().wins, (0, 1))
+        self.fakes.rng.chosen = 2
+        controller.rematch()
+        self.assertEqual(controller.view().wins, (0, 1))  # 対戦中（CAMERA）
+        self.aim_ready(controller)
+        self.assertEqual(controller.view().wins, (0, 1))  # 対戦中（AIMING）
+        self.collapse(controller)  # プレイヤー2が崩壊 → 1の勝ち
+        view = controller.view()
+        self.assertEqual(view.state, self.state("RESULT"))
+        self.assertEqual(view.wins, (1, 1))
+
+    def test_req_009_rematch_is_ignored_outside_result(self):
+        """REQ-009（DES-014）: RESULT 以外の状態の rematch() は無視される。"""
+        controller = self.start_match(chosen=1)
+        self.play_turn(controller)
+        self.fakes.extractor.result = make_result(2)
+
+        def check_ignored(expected_state):
+            before_view = controller.view()
+            before_worlds = len(self.fakes.world_factory.worlds)
+            before_calls = list(self.world.call_names())
+            controller.rematch()
+            view = controller.view()
+            self.assertEqual(view.state, self.state(expected_state))
+            self.assertEqual(view.turn_player, before_view.turn_player)
+            self.assertEqual(placed_snapshot(view), placed_snapshot(before_view))
+            self.assertEqual(len(self.fakes.world_factory.worlds), before_worlds)
+            self.assertNotIn("clear", self.world.call_names()[len(before_calls):])
+            self.assertEqual(self.fakes.rng.choice_args, [[1, 2]])  # 先攻を決め直さない
+
+        controller.tick(1 / 60)
+        check_ignored("CAMERA")
+        controller.shoot()
+        check_ignored("REVIEW")
+        controller.confirm_shot()
+        check_ignored("SELECT")
+        controller.select_candidate(0)
+        check_ignored("AIMING")
+        controller.drop()
+        controller.tick(1 / 60)
+        check_ignored("SIMULATING")
+        self.world.settled = True
+        controller.tick(1 / 60)
+        self.fakes.camera.frame = None
+        controller.tick(1 / 60)
+        check_ignored("CAMERA_ERROR")
 
 
 if __name__ == "__main__":
