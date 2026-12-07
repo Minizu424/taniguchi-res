@@ -5,9 +5,10 @@ T-077 では、ウィンドウの骨組みを実装する。
 - ウィンドウの大きさの変更・全画面表示で、ゲーム画面（1280×720）を縦横同じ倍率で
   ウィンドウに収まる最大の大きさに表示し、余りを黒く塗る（NFR-004-2）。
 T-078 では、各画面の描画を Renderer に任せ、ボタンのクリックを controller の対応する
-メソッドに中継する。落下前の操作（マウス・キー・ホイール）の中継は T-081 で追加する。
+メソッドに中継する。T-079 で選択画面のサムネイルのクリック（select_candidate）を追加した。落下前の操作（マウス・キー・ホイール）の中継は T-081 で追加する。
 
-対応REQ: NFR-004（NFR-004-1, NFR-004-2）、NFR-002、REQ-002（AC-002-2, AC-002-3, AC-002-7）
+対応REQ: NFR-004（NFR-004-1, NFR-004-2）、NFR-002、REQ-002（AC-002-2, AC-002-3, AC-002-7）、
+REQ-004（AC-004-2, AC-004-4）
 """
 
 from PyQt5.QtCore import QElapsedTimer, Qt, QTimer, pyqtSignal
@@ -87,10 +88,11 @@ class MainWindow(QMainWindow):
         self._canvas.update()
 
     def _on_click(self, gx: float, gy: float) -> None:
-        """ボタンの上のクリックなら、対応する controller のメソッドを呼ぶ（撮影・撮り直し・確定・再試行）。"""
+        """ボタン・サムネイルの上のクリックなら、対応する controller のメソッドを呼ぶ
+        （撮影・撮り直し・確定・再試行・候補の選択）。"""
         button = button_at(self._controller.view(), gx, gy)
         if button is not None:
-            getattr(self._controller, button.action)()
+            getattr(self._controller, button.action)(*button.args)
 
     def keyPressEvent(self, event) -> None:
         # 全画面表示の切り替え（NFR-004-2 の全画面表示を行うため。キーの割り当ては要確認）
