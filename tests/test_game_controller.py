@@ -6,6 +6,7 @@ T-063: GameController 1: 対戦の開始とカメラの失敗・再試行。
 T-065: GameController 2: 撮影・確認・撮り直し・候補の作成。
 T-067: GameController 3: 選択・スクロール・落下前の操作。
 T-069: GameController 4: 落下・静止・ターン交代。
+T-071: GameController 5: 崩壊と勝敗。
 """
 
 import dataclasses
@@ -892,6 +893,128 @@ class TestTurnChange(TurnTestCase):
         self.assertEqual(len(view.thumbnails), 1)
         expected = make_thumbnail(build_piece_shape(second.candidates[0], config.SIZE_PARAMS))
         np.testing.assert_array_equal(view.thumbnails[0], expected)
+
+
+
+# --- T-071 ---
+
+COLLAPSE_MESSAGE = "オブジェクトが床に落ちたため崩壊しました"  # AC-008-10（tasks.md T-071 の文言）
+
+
+class TestCollapse(TurnTestCase):
+    """T-071: 崩壊と勝敗。"""
+
+    def collapse(self, controller):
+        """AIMING から落下させ、床に触れさせて崩壊させる（静止はしていない）。"""
+        controller.drop()
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("SIMULATING"))
+        self.world.floor_contact = True
+        controller.tick(1 / 60)
+
+    def test_req_008_floor_contact_goes_to_result_without_waiting_for_settle(self):
+        """REQ-008 AC-008-1, AC-008-8: SIMULATING で has_floor_contact() が True なら、is_settled() が False でも RESULT。"""
+        controller = self.start_match()
+        self.aim_ready(controller)
+        self.collapse(controller)
+        self.assertFalse(self.world.is_settled())
+        self.assertEqual(controller.view().state, self.state("RESULT"))
+        self.assertNotIn("freeze", self.world.call_names())  # 静止によるターン交代はしていない
+
+    def test_req_008_floor_contact_wins_over_settle_in_same_tick(self):
+        """REQ-008 AC-008-8: 同じ tick で床との接触と静止が両方成り立てば、崩壊（RESULT）を優先する。"""
+        controller = self.start_match()
+        self.aim_ready(controller)
+        controller.drop()
+        controller.tick(1 / 60)
+        self.world.floor_contact = True
+        self.world.settled = True
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("RESULT"))
+
+    def test_req_008_winner_is_other_player_and_only_winner_gets_a_win(self):
+        """REQ-008 AC-008-3, REQ-009 AC-009-4: winner はターンプレイヤーでない方で、勝者の勝利数だけが1増える。"""
+        for loser, winner, expected_wins in ((1, 2, (0, 1)), (2, 1, (1, 0))):
+            with self.subTest(loser=loser):
+                controller = self.start_match(chosen=loser)
+                self.aim_ready(controller)
+                self.collapse(controller)
+                view = controller.view()
+                self.assertEqual(view.winner, winner)
+                self.assertEqual(view.wins, expected_wins)
+                for _ in range(60):  # 勝敗の表示中に何度 tick しても1回だけ
+                    controller.tick(1 / 60)
+                self.assertEqual(controller.view().wins, expected_wins)
+
+    def test_req_008_loser_is_the_player_who_dropped_on_later_turn(self):
+        """REQ-008 AC-008-3: 2ターン目に崩壊したら、2ターン目のターンプレイヤーが敗者になる。"""
+        controller = self.start_match(chosen=1)
+        self.play_turn(controller)  # プレイヤー1は崩壊なし
+        self.aim_ready(controller)  # プレイヤー2のターン
+        self.collapse(controller)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("RESULT"))
+        self.assertEqual(view.winner, 1)
+        self.assertEqual(view.wins, (1, 0))
+
+    def test_req_008_result_message_says_collapsed_by_floor(self):
+        """REQ-008 AC-008-10: result_message が「オブジェクトが床に落ちたため崩壊しました」。"""
+        controller = self.start_match()
+        self.aim_ready(controller)
+        self.assertIsNone(controller.view().result_message)
+        self.collapse(controller)
+        self.assertEqual(controller.view().result_message, COLLAPSE_MESSAGE)
+
+    def test_req_008_view_top_y_does_not_change_on_collapse(self):
+        """REQ-008 AC-008-10: 崩壊の判定の前後で view_top_y が変わらない（スクロールしない）。"""
+        controller = self.start_match(tower_top_y=TOWER_TOP_SCROLL)
+        self.aim_ready(controller)
+        top = controller.view().view_top_y
+        self.assertNotEqual(top, 0.0)
+        self.collapse(controller)
+        self.assertEqual(controller.view().state, self.state("RESULT"))
+        self.assertEqual(controller.view().view_top_y, top)
+        self.world.top_y = 50.0
+        for _ in range(30):
+            controller.tick(1 / 60)
+        self.assertEqual(controller.view().view_top_y, top)
+
+    def test_req_008_operations_are_ignored_in_result(self):
+        """REQ-008 AC-008-4: RESULT で落下前の操作・撮影の操作をしても状態・placed_pieces が変わらず、add_piece が呼ばれない。"""
+        controller = self.start_match()
+        self.aim_ready(controller)
+        self.collapse(controller)
+        before = placed_snapshot(controller.view())
+        add_count = self.world.call_names().count("add_piece")
+        controller.drag_start(640.0, DROP_SCREEN_Y)
+        controller.drag_move(800.0, DROP_SCREEN_Y)
+        controller.drag_end()
+        controller.key_move(+1, False)
+        controller.rotate_key(+1, True, False)
+        controller.wheel(120)
+        controller.drop()
+        controller.shoot()
+        controller.retake()
+        controller.confirm_shot()
+        controller.select_candidate(0)
+        controller.retry_camera()
+        for _ in range(60):
+            controller.tick(1 / 60)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("RESULT"))
+        self.assertEqual(placed_snapshot(view), before)
+        self.assertIsNone(view.held_piece)
+        self.assertEqual(self.world.call_names().count("add_piece"), add_count)
+
+    def test_req_001_view_has_turn_player_in_result(self):
+        """REQ-001 AC-001-3: RESULT の view() に turn_player が入っている。"""
+        for chosen in (1, 2):
+            with self.subTest(chosen=chosen):
+                controller = self.start_match(chosen=chosen)
+                self.aim_ready(controller)
+                self.collapse(controller)
+                self.assertEqual(controller.view().state, self.state("RESULT"))
+                self.assertEqual(controller.view().turn_player, chosen)
 
 
 if __name__ == "__main__":
