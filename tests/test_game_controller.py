@@ -4,6 +4,7 @@ T-061: GameState（design.md 5章）・GameView（design.md 3.3）のデータ�
 GameController 用の偽物（tests/fakes.py）の動作を確認する。
 T-063: GameController 1: 対戦の開始とカメラの失敗・再試行。
 T-065: GameController 2: 撮影・確認・撮り直し・候補の作成。
+T-067: GameController 3: 選択・スクロール・落下前の操作。
 """
 
 import dataclasses
@@ -17,6 +18,7 @@ import numpy as np
 from src.physics.world import Pose
 from src.shape.piece_shape import PieceShape
 from src.game import config
+from src.shape.piece_shape import build_piece_shape
 from src.vision.extraction import Candidate, ExtractionResult
 from tests.fakes import FakeCamera, FakeExtractor, FakeWorld, FakeWorldFactory
 
@@ -169,13 +171,16 @@ def make_frame() -> np.ndarray:
 
 
 class ControllerTestCase(unittest.TestCase):
-    def make_controller(self, open_results=True, frame=None, chosen=1):
-        """偽物を注入した GameController を作る。偽物は属性 fakes から参照する。"""
+    def make_controller(self, open_results=True, frame=None, chosen=1, world_kwargs=None):
+        """偽物を注入した GameController を作る。偽物は属性 fakes から参照する。
+
+        world_kwargs は FakeWorld に渡す値（例: {"top_y": 200.0} でタワーの最上部を指定する）。
+        """
         GameController = load_controller_module().GameController
         self.fakes = types.SimpleNamespace(
             camera=FakeCamera(open_results=open_results, frame=frame),
             extractor=FakeExtractor(),
-            world_factory=FakeWorldFactory(),
+            world_factory=FakeWorldFactory(**(world_kwargs or {})),
             rng=FakeRng(chosen),
         )
         return GameController(self.fakes.camera, self.fakes.extractor,
@@ -473,6 +478,206 @@ class TestConfirmShot(ShootTestCase):
                 self.assertEqual(controller.view().turn_player, chosen)
                 controller.confirm_shot()
                 self.assertEqual(controller.view().state, self.state("SELECT"))
+                self.assertEqual(controller.view().turn_player, chosen)
+
+
+
+# --- T-067 ---
+
+DROP_SCREEN_Y = float(config.DROP_CENTROID_SCREEN_Y)  # 80
+TOWER_TOP_NO_SCROLL = 550.0  # 土台の上面。余白は十分（150px 以上）
+TOWER_TOP_SCROLL = 200.0  # 落下開始の高さに近い。余白が 150px 未満になる
+WORLD_CHANGING_CALLS = {"add_piece", "step", "resume", "clear"}  # 位置・速度を変えうる呼び出し
+
+
+def expected_shape(index: int, count: int = 2):
+    """make_result(count) の index 番目の候補から作られるゲーム内形状。"""
+    return build_piece_shape(make_result(count).candidates[index], config.SIZE_PARAMS)
+
+
+def bottom_offset(shape) -> float:
+    """角度0の形状の、重心から下端までの距離（下向きが正。DES-013 の piece_bottom_offset）。"""
+    return float(np.max(shape.vertices[:, 1]))
+
+
+class AimingTestCase(ControllerTestCase):
+    def make_selecting(self, tower_top_y=TOWER_TOP_NO_SCROLL, chosen=1, count=2):
+        """候補 count 個の SELECT になった GameController。タワーの最上部は tower_top_y。"""
+        controller = self.make_controller(frame=make_camera_frame(), chosen=chosen,
+                                          world_kwargs={"top_y": tower_top_y})
+        self.fakes.extractor.result = make_result(count)
+        controller.start()
+        controller.tick(1 / 60)
+        controller.shoot()
+        controller.confirm_shot()
+        self.assertEqual(controller.view().state, self.state("SELECT"))
+        return controller
+
+    def world_calls_since(self, start: int) -> list:
+        calls = []
+        for world in self.fakes.world_factory.worlds:
+            calls.extend(world.call_names())
+        return calls[start:]
+
+    def world_call_count(self) -> int:
+        return sum(len(world.calls) for world in self.fakes.world_factory.worlds)
+
+    def assertPoseEqual(self, actual, expected):
+        self.assertAlmostEqual(actual.x, expected.x, delta=1e-9)
+        self.assertAlmostEqual(actual.y, expected.y, delta=1e-9)
+        self.assertAlmostEqual(actual.angle_deg, expected.angle_deg, delta=1e-9)
+
+
+class TestSelectCandidate(AimingTestCase):
+    """T-067: 候補の選択。"""
+
+    def test_req_004_select_candidate_uses_chosen_shape(self):
+        """REQ-004 AC-004-2, REQ-005 AC-005-1: select_candidate(1) で2番目の候補の形状が held_piece になる。"""
+        controller = self.make_selecting()
+        controller.select_candidate(1)
+        view = controller.view()
+        self.assertIsNotNone(view.held_piece)
+        shape, pose = view.held_piece
+        np.testing.assert_allclose(shape.vertices, expected_shape(1).vertices)
+        self.assertNotAlmostEqual(expected_shape(0).length, expected_shape(1).length)  # 2つの候補は大きさが違う
+        # 初期位置は画面中央・角度0、重心の画面 y は落下開始の高さ（D-08, AC-006-7）
+        self.assertAlmostEqual(pose.x, 640.0, delta=1e-9)
+        self.assertAlmostEqual(pose.y - view.view_top_y, DROP_SCREEN_Y, delta=1e-9)
+        self.assertAlmostEqual(pose.angle_deg, 0.0, delta=1e-9)
+
+
+class TestAimingWithoutScroll(AimingTestCase):
+    """T-067: 余白が十分なとき（スクロールなし）。"""
+
+    def test_req_006_enough_gap_goes_to_aiming_with_30_seconds(self):
+        """REQ-006 AC-006-13: 余白が150px 以上なら AIMING になり、remaining_seconds が30。"""
+        controller = self.make_selecting(tower_top_y=TOWER_TOP_NO_SCROLL)
+        controller.select_candidate(0)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("AIMING"))
+        self.assertEqual(view.remaining_seconds, 30)
+        self.assertAlmostEqual(view.view_top_y, 0.0, delta=1e-9)
+
+    def test_req_006_held_piece_is_not_added_to_world_while_aiming(self):
+        """REQ-006 AC-006-3: AIMING 中は held_piece が add_piece されていない（重力が働かない）。"""
+        controller = self.make_selecting()
+        controller.select_candidate(0)
+        before = controller.view().held_piece[1]
+        for _ in range(60):
+            controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("AIMING"))
+        self.assertNotIn("add_piece", self.world_calls_since(0))
+        self.assertPoseEqual(controller.view().held_piece[1], before)  # 落ちていない
+
+    def test_req_006_view_top_y_does_not_change_while_aiming(self):
+        """REQ-006 AC-006-23: AIMING 中は view_top_y が変わらない（操作・時間の経過があっても）。"""
+        controller = self.make_selecting(tower_top_y=TOWER_TOP_SCROLL)
+        controller.select_candidate(0)
+        for _ in range(30):  # スクロールを終える
+            controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("AIMING"))
+        top = controller.view().view_top_y
+        controller.key_move(+1, False)
+        controller.rotate_key(+1, True, False)
+        for _ in range(30):
+            controller.tick(1 / 60)
+        controller.rotate_key(+1, False, False)
+        controller.wheel(120)
+        self.assertEqual(controller.view().state, self.state("AIMING"))
+        self.assertEqual(controller.view().view_top_y, top)
+
+
+class TestScrolling(AimingTestCase):
+    """T-067: 余白が足りないとき（ターン開始時のスクロール）。"""
+
+    def test_req_006_small_gap_scrolls_up_for_half_second_then_aiming(self):
+        """REQ-006 AC-006-9, AC-006-24: 余白が150px 未満なら SCROLLING になり、0.5秒かけて上へ連続的に動き、AIMING になる。"""
+        controller = self.make_selecting(tower_top_y=TOWER_TOP_SCROLL)
+        controller.select_candidate(0)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("SCROLLING"))
+        tops = [view.view_top_y]
+        for _ in range(4):  # 0.1 秒 × 4（まだスクロール中）
+            controller.tick(0.1)
+            self.assertEqual(controller.view().state, self.state("SCROLLING"))
+            tops.append(controller.view().view_top_y)
+        controller.tick(0.1)  # 計0.5秒
+        view = controller.view()
+        self.assertEqual(view.state, self.state("AIMING"))
+        tops.append(view.view_top_y)
+        # 上方向（view_top_y が減る向き）に、少しずつ動く
+        steps = np.diff(tops)
+        self.assertTrue(np.all(steps < 0), tops)
+        self.assertLess(np.max(np.abs(steps)), abs(tops[-1] - tops[0]))  # 一度に切り替えない
+        # スクロール後は余白が150px 以上（AC-006-9）
+        shape = expected_shape(0)
+        gap = (TOWER_TOP_SCROLL - view.view_top_y) - (DROP_SCREEN_Y + bottom_offset(shape))
+        self.assertGreaterEqual(gap, config.MIN_GAP - 1e-6)
+
+    def test_req_006_operations_are_ignored_while_scrolling(self):
+        """REQ-006 AC-006-28: SCROLLING 中の移動・回転・落下の操作で held_piece の位置・角度が変わらず、remaining_seconds が None。"""
+        controller = self.make_selecting(tower_top_y=TOWER_TOP_SCROLL)
+        controller.select_candidate(0)
+        self.assertEqual(controller.view().state, self.state("SCROLLING"))
+        start_pose = controller.view().held_piece[1]
+        start_screen_y = start_pose.y - controller.view().view_top_y
+        self.assertIsNone(controller.view().remaining_seconds)
+        controller.drag_start(640.0, DROP_SCREEN_Y)
+        controller.drag_move(900.0, DROP_SCREEN_Y)
+        controller.drag_end()
+        controller.key_move(+1, False)
+        controller.rotate_key(+1, True, False)
+        controller.wheel(120)
+        controller.drop()
+        controller.tick(0.2)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("SCROLLING"))
+        self.assertIsNone(view.remaining_seconds)
+        pose = view.held_piece[1]
+        self.assertAlmostEqual(pose.x, start_pose.x, delta=1e-9)
+        self.assertAlmostEqual(pose.angle_deg, start_pose.angle_deg, delta=1e-9)
+        self.assertAlmostEqual(pose.y - view.view_top_y, start_screen_y, delta=1e-9)  # 画面上の高さは固定
+        controller.rotate_key(+1, False, False)
+        controller.tick(0.3)  # スクロール終了。回転キーは離してあるので回らない
+        view = controller.view()
+        self.assertEqual(view.state, self.state("AIMING"))
+        self.assertAlmostEqual(view.held_piece[1].angle_deg, 0.0, delta=1e-9)
+        self.assertNotIn("add_piece", self.world_calls_since(0))  # 落下していない
+
+    def test_req_006_timer_starts_when_aiming_starts(self):
+        """REQ-006 AC-006-13: 計時はスクロールが終わって AIMING になってから始まる。"""
+        controller = self.make_selecting(tower_top_y=TOWER_TOP_SCROLL)
+        controller.select_candidate(0)
+        controller.tick(0.25)
+        controller.tick(0.25)  # 計0.5秒でスクロール終了
+        self.assertEqual(controller.view().state, self.state("AIMING"))
+        self.assertEqual(controller.view().remaining_seconds, 30)
+        controller.tick(0.5)
+        self.assertEqual(controller.view().remaining_seconds, 30)  # 29.5 秒（切り上げ）
+        controller.tick(0.5)
+        self.assertEqual(controller.view().remaining_seconds, 29)  # AIMING になってから1秒
+
+    def test_req_006_scroll_does_not_touch_physics(self):
+        """REQ-006 AC-006-10: スクロールの前後で FakeWorld の位置・速度を変える呼び出しがない。"""
+        controller = self.make_selecting(tower_top_y=TOWER_TOP_SCROLL)
+        start = len(self.world_calls_since(0))
+        controller.select_candidate(0)
+        for _ in range(40):
+            controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("AIMING"))
+        changed = [name for name in self.world_calls_since(start) if name in WORLD_CHANGING_CALLS]
+        self.assertEqual(changed, [])
+
+    def test_req_001_view_has_turn_player_in_scrolling_and_aiming(self):
+        """REQ-001 AC-001-3: SCROLLING・AIMING の view() に turn_player が入っている。"""
+        for chosen in (1, 2):
+            with self.subTest(chosen=chosen):
+                controller = self.make_selecting(tower_top_y=TOWER_TOP_SCROLL, chosen=chosen)
+                controller.select_candidate(0)
+                self.assertEqual(controller.view().state, self.state("SCROLLING"))
+                self.assertEqual(controller.view().turn_player, chosen)
+                controller.tick(0.5)
+                self.assertEqual(controller.view().state, self.state("AIMING"))
                 self.assertEqual(controller.view().turn_player, chosen)
 
 
