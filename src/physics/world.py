@@ -4,6 +4,7 @@
 - T-033: PhysicsWorld のコンストラクタ（床と土台）、add_piece、step、poses
 - T-035: 凹形状の凸多角形への分解、めり込みの許容量（collision_slop）
 - T-037: 床との接触の判定（has_floor_contact）
+- T-039: 静止の判定（is_settled）と休止（スリープ）
 
 座標はワールド座標（y 下向き、重力は +y 方向）。角度は度で、正が右回り。
 y 下向きの座標系では、pymunk の角度（ラジアン、数学的に正の回転）と向きが一致する。
@@ -66,6 +67,11 @@ DECOMPOSITION_TOLERANCE = 0.0
 DECOMPOSITION_AREA_RTOL = 1e-6
 # これより面積の小さい凸多角形（ほぼ一直線上の点）は衝突形状にしない（px²）
 MIN_PART_AREA = 1e-9
+# 休止（スリープ）するまでの時間（秒、AC-007-7）。pymunk の既定値は無限大（休止しない）。
+# 1.0 秒未満にすると、積み重ねた物体がめり込みを解消しきる前に休止し、
+# T-034 の重なりのテスト（静止後の重なり面積）が通らなくなるため、1.0 秒以上にする。
+# 静止の継続時間（settle_duration = 2 秒）より短くし、休止が静止の確定を助けるようにする。
+SLEEP_TIME_THRESHOLD = 1.0
 
 
 def _signed_area(points) -> float:
@@ -128,9 +134,15 @@ class PhysicsWorld:
         self._space = pymunk.Space()
         self._space.gravity = (0.0, config.gravity)  # y 下向きなので +y が下（3.2）
         self._space.collision_slop = COLLISION_SLOP  # めり込みを減らす（AC-007-2）
+        self._space.sleep_time_threshold = SLEEP_TIME_THRESHOLD  # 休止を有効にする（AC-007-7）
+        # 休止する速度の基準を静止の基準（settle_speed、AC-008-2）に合わせる。pymunk の既定値（0）は
+        # 「重力 × 時間刻み」（約 7.5px/秒）を使うため、静止の基準より甘くなり、
+        # 静止の条件を満たしていない物体が休止して速度0として扱われてしまう
+        self._space.idle_speed_threshold = config.settle_speed
         self._bodies: dict[int, pymunk.Body] = {}
         self._next_id = 0
         self._pending_time = 0.0  # まだ進めていない時間（秒）。step で持ち越す
+        self._settle_time = 0.0  # 静止の条件を満たし続けている時間（秒、AC-008-2）
         self._add_floor()
         self._add_base()
 
@@ -186,6 +198,8 @@ class PhysicsWorld:
         piece_id = self._next_id
         self._next_id += 1
         self._bodies[piece_id] = body
+        # 新しいオブジェクトはまだ静止の状態を続けていないので、継続時間を0からやり直す（AC-008-2）
+        self._settle_time = 0.0
         return piece_id
 
     def step(self, dt: float) -> None:
@@ -194,12 +208,17 @@ class PhysicsWorld:
         まだ進めていない時間に dt を足し、step_dt 以上ある分だけ step_dt ずつ進めて、
         残り（端数）は次の呼び出しに持ち越す。浮動小数点の誤差で回数が1回少なく
         ならないよう、比較には許容誤差 STEP_EPS を入れる。
+        step_dt 刻みで1回進めるごとに、静止の継続時間を数える（AC-008-2, AC-008-7）。
         """
         step_dt = self._config.step_dt
         self._pending_time += dt
         while self._pending_time >= step_dt - STEP_EPS:
             self._space.step(step_dt)
             self._pending_time -= step_dt
+            if self._all_still():
+                self._settle_time += step_dt
+            else:
+                self._settle_time = 0.0  # 条件を外れたら計時を0からやり直す（AC-008-7）
         # 許容誤差の分だけ早めに進めたときに残るごく小さな負の値は 0 にする
         if self._pending_time < 0.0:
             self._pending_time = 0.0
@@ -227,6 +246,32 @@ class PhysicsWorld:
             if touching:
                 return True
         return False
+
+    def _all_still(self) -> bool:
+        """全オブジェクトが並進速度 ≤ settle_speed かつ角速度 ≤ settle_angular_speed_deg か（AC-008-2）。
+
+        - 角速度は pymunk のラジアン/秒を度/秒に変換して比べる。
+        - 休止（スリープ）中の物体は速度0として扱う（AC-007-7）。
+        - オブジェクトが1つもなければ True（「全オブジェクトが条件を満たす」が成り立つ）。
+        """
+        speed_limit = self._config.settle_speed
+        angular_limit = self._config.settle_angular_speed_deg
+        for body in self._bodies.values():
+            if body.is_sleeping:
+                continue
+            if body.velocity.length > speed_limit:
+                return False
+            if abs(math.degrees(body.angular_velocity)) > angular_limit:
+                return False
+        return True
+
+    def is_settled(self) -> bool:
+        """静止の条件を満たした状態が settle_duration 秒以上続いたか（DES-009、AC-008-2, AC-008-7）。
+
+        継続時間は step の中で step_dt 刻みごとに数える（D-06, D-11）。浮動小数点の誤差で
+        step_dt の和が settle_duration にわずかに届かないことがあるため、許容誤差 STEP_EPS を入れる。
+        """
+        return self._settle_time >= self._config.settle_duration - STEP_EPS
 
     def poses(self) -> dict[int, Pose]:
         """全オブジェクトの位置・角度を ID ごとに返す（DES-009）。"""
