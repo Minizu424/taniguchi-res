@@ -7,6 +7,7 @@
 - T-038: 静止の判定（is_settled）と休止
 - T-040: 物理演算の停止・再開（freeze, resume）と、位置（poses）・高さ（tower_top_y）・全消去（clear）
 - T-042: テスト用の配置ファイルの読み込み（load_layout）
+- T-044: テスト用の配置ファイル5種類（tests/data/layouts/）が読めること
 """
 
 import importlib
@@ -1251,6 +1252,75 @@ class TestLoadLayout(unittest.TestCase):
         path = self.write_json({"objects": SMALL_LAYOUT["pieces"]})
         with self.assertRaises(ValueError):
             layout.load_layout(path)
+
+
+# ---- T-044 のテスト用の補助 ----
+
+# NFR-003-1 の (1)〜(5) のテスト用の配置ファイル（tests/data/layouts/、DES-010）
+LAYOUTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "layouts")
+LAYOUT_FILES = {
+    "(1)": "01_single.json",  # 土台の上に何もない状態で1個を落とす
+    "(2)": "02_stack_10.json",  # 10個を積んだ状態で、その上に1個を落とす
+    "(3)": "03_stack_30_vertices_300.json",  # 頂点数300の30個を積んだ状態で、その上に1個を落とす
+    "(4)": "04_tall_rectangle.json",  # 長さが幅の10倍以上の長方形を縦向きで落とす
+    "(5)": "05_l_u_interlock.json",  # L字形・U字形を凹みにはまり合うように落とす
+}
+
+
+class TestLayoutFiles(unittest.TestCase):
+    """NFR-003-1 の (1)〜(5) の配置ファイルが load_layout で読めること（T-044、DES-010）。"""
+
+    def load(self, case):
+        return load_layout_module().load_layout(os.path.join(LAYOUTS_DIR, LAYOUT_FILES[case]))
+
+    def test_nfr_003_all_five_layout_files_can_be_loaded(self):
+        """NFR-003 DES-010: 5つの配置ファイルすべてが load_layout で読め、(PieceShape, Pose) のリストが返る。"""
+        pose_type = load_world().Pose
+        for case in LAYOUT_FILES:
+            with self.subTest(layout=case):
+                result = self.load(case)
+                self.assertIsInstance(result, list)
+                self.assertGreaterEqual(len(result), 1)
+                for shape, pose in result:
+                    self.assertIsInstance(shape, PieceShape)
+                    self.assertIsInstance(pose, pose_type)
+
+    def test_nfr_003_layout_piece_counts_match_nfr_003_1(self):
+        """NFR-003-1: 積まれたオブジェクト＋落とす1個の数が (1)1、(2)11、(3)31、(4)1、(5)2 個。"""
+        expected = {"(1)": 1, "(2)": 11, "(3)": 31, "(4)": 1, "(5)": 2}
+        for case, count in expected.items():
+            with self.subTest(layout=case):
+                self.assertEqual(len(self.load(case)), count)
+
+    def test_nfr_003_layout_3_all_pieces_have_300_vertices(self):
+        """NFR-003-1 (3): 全オブジェクトの頂点数が300（NFR-002-1、AC-005-11 の上限）。"""
+        for shape, _ in self.load("(3)"):
+            self.assertEqual(len(shape.vertices), 300)
+
+    def test_nfr_003_layout_4_rectangle_is_vertical_and_long(self):
+        """NFR-003-1 (4): 落とすオブジェクトは長方形で、長辺が上下方向、長さが幅の10倍以上。"""
+        result = self.load("(4)")
+        shape, pose = result[-1]
+        vertices = np.asarray(shape.vertices)
+        self.assertEqual(len(vertices), 4)
+        self.assertEqual(pose.angle_deg, 0.0)
+        width = vertices[:, 0].max() - vertices[:, 0].min()
+        height = vertices[:, 1].max() - vertices[:, 1].min()
+        self.assertGreaterEqual(height, 10 * width)
+        self.assertAlmostEqual(shape.area, width * height)  # 外接長方形と同じ面積 → 長方形
+
+    def test_nfr_003_layout_pieces_have_centroid_at_origin(self):
+        """NFR-003 DES-010: 各オブジェクトの頂点は重心（面としての重心、D-12）が原点（誤差 0.001px）。"""
+        for case in LAYOUT_FILES:
+            for index, (shape, _) in enumerate(self.load(case)):
+                with self.subTest(layout=case, piece=index):
+                    v = np.asarray(shape.vertices)
+                    x, y = v[:, 0], v[:, 1]
+                    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+                    cross = x * y1 - x1 * y
+                    area6 = 3.0 * cross.sum()
+                    self.assertAlmostEqual(((x + x1) * cross).sum() / area6, 0.0, delta=1e-3)
+                    self.assertAlmostEqual(((y + y1) * cross).sum() / area6, 0.0, delta=1e-3)
 
 
 if __name__ == "__main__":
