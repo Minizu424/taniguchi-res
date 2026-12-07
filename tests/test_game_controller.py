@@ -3,6 +3,7 @@
 T-061: GameState（design.md 5章）・GameView（design.md 3.3）のデータ型と、
 GameController 用の偽物（tests/fakes.py）の動作を確認する。
 T-063: GameController 1: 対戦の開始とカメラの失敗・再試行。
+T-065: GameController 2: 撮影・確認・撮り直し・候補の作成。
 """
 
 import dataclasses
@@ -10,11 +11,13 @@ import importlib
 import types
 import unittest
 
+import cv2
 import numpy as np
 
 from src.physics.world import Pose
 from src.shape.piece_shape import PieceShape
 from src.game import config
+from src.vision.extraction import Candidate, ExtractionResult
 from tests.fakes import FakeCamera, FakeExtractor, FakeWorld, FakeWorldFactory
 
 GAME_STATES = {
@@ -294,6 +297,183 @@ class TestStartAndCamera(ControllerTestCase):
                 view = controller.view()
                 self.assertEqual(view.state, self.state("CAMERA_ERROR"))
                 self.assertEqual(view.turn_player, chosen)
+
+
+
+# --- T-065 ---
+
+CAMERA_FRAME_SHAPE = (480, 640, 3)  # 正規化前のカメラの映像（長辺 640）
+NORMALIZED_SHAPE = (960, 1280, 3)  # 長辺 1280 に正規化した撮影画像（design.md 9章 D-05）
+
+
+def make_camera_frame() -> np.ndarray:
+    frame = np.full(CAMERA_FRAME_SHAPE, 230, dtype=np.uint8)
+    frame[150:330, 220:420] = (40, 160, 230)
+    return frame
+
+
+def make_candidate(cx: int, cy: int, radius: int, image_shape=NORMALIZED_SHAPE[:2]) -> Candidate:
+    """撮影画像（正規化後）の (cx, cy) を中心とする、ひし形の物体の候補。
+
+    切り抜き画像は外接長方形の大きさで、ひし形の外側は透明（背景除去済み）。
+    """
+    contour = np.array([[cx, cy - radius], [cx + radius, cy], [cx, cy + radius], [cx - radius, cy]],
+                       dtype=np.float64)
+    mask = np.zeros(image_shape, dtype=np.uint8)
+    cv2.fillPoly(mask, [contour.astype(np.int32)], 255)
+    x, y, w, h = cx - radius, cy - radius, 2 * radius + 1, 2 * radius + 1
+    cutout = np.zeros((h, w, 4), dtype=np.uint8)
+    cutout[:, :, :3] = (40, 160, 230)
+    cutout[:, :, 3] = mask[y:y + h, x:x + w]
+    return Candidate(mask=mask, contour=contour, cutout=cutout, bbox=(x, y, w, h), source="yolo", score=0.9)
+
+
+def make_result(count: int) -> ExtractionResult:
+    """候補 count 個の抽出結果。0個なら method="none"。大きさの異なる候補を左から並べる。"""
+    if count == 0:
+        return ExtractionResult(candidates=[], method="none")
+    candidates = [make_candidate(200 + 300 * i, 480, 60 + 40 * i) for i in range(count)]
+    return ExtractionResult(candidates=candidates, method="yolo")
+
+
+class ShootTestCase(ControllerTestCase):
+    def make_reviewing(self, result=None, chosen=2):
+        """撮影して REVIEW になった GameController。抽出結果は result（既定は候補2つ）。"""
+        controller = self.make_controller(frame=make_camera_frame(), chosen=chosen)
+        self.fakes.extractor.result = make_result(2) if result is None else result
+        controller.start()
+        controller.tick(1 / 60)
+        controller.shoot()
+        return controller
+
+
+class TestShootAndReview(ShootTestCase):
+    """T-065: 撮影・確認・撮り直し。"""
+
+    def test_req_002_shoot_goes_to_review_with_normalized_image(self):
+        """REQ-002 AC-002-2: shoot() で REVIEW になり、shot_image は長辺1280に正規化された画像。"""
+        controller = self.make_reviewing()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("REVIEW"))
+        self.assertIsNotNone(view.shot_image)
+        self.assertEqual(view.shot_image.shape, NORMALIZED_SHAPE)
+        self.assertEqual(view.shot_image.dtype, np.uint8)
+
+    def test_req_002_retake_in_review_goes_to_camera(self):
+        """REQ-002 AC-002-3: REVIEW で retake() すると CAMERA に戻る。"""
+        controller = self.make_reviewing()
+        controller.retake()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA"))
+        self.assertEqual(view.turn_player, 2)
+        controller.tick(1 / 60)
+        np.testing.assert_array_equal(controller.view().preview_frame, make_camera_frame())
+
+
+class TestConfirmShot(ShootTestCase):
+    """T-065: 確定・候補の作成・選択画面の撮り直し。"""
+
+    def test_req_004_confirm_with_two_candidates_shows_two_bgra_thumbnails(self):
+        """REQ-004 AC-004-1, REQ-003 AC-003-1: 候補2つで SELECT になり、thumbnails が2枚（BGRA、背景除去済み）。"""
+        controller = self.make_reviewing(make_result(2))
+        controller.confirm_shot()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("SELECT"))
+        self.assertEqual(len(view.thumbnails), 2)
+        for thumbnail in view.thumbnails:
+            self.assertEqual(thumbnail.ndim, 3)
+            self.assertEqual(thumbnail.shape[2], 4)
+            self.assertEqual(thumbnail.dtype, np.uint8)
+            alpha = thumbnail[:, :, 3]
+            self.assertTrue((alpha == 0).any())  # 背景（ひし形の外側）は透明
+            self.assertTrue((alpha == 255).any())  # 物体は不透明
+        # Extractor には正規化した撮影画像が渡される（DES-002, DES-003）
+        self.assertEqual(len(self.fakes.extractor.images), 1)
+        self.assertEqual(self.fakes.extractor.images[0].shape, NORMALIZED_SHAPE)
+
+    def test_req_004_single_candidate_stays_in_select_until_chosen(self):
+        """REQ-004 AC-004-3: 候補が1つでも SELECT になり、選択するまで AIMING にならない。"""
+        controller = self.make_reviewing(make_result(1))
+        controller.confirm_shot()
+        self.assertEqual(controller.view().state, self.state("SELECT"))
+        self.assertEqual(len(controller.view().thumbnails), 1)
+        for _ in range(120):  # 2秒分
+            controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("SELECT"))
+
+    def test_req_003_no_candidate_shows_message_and_returns_to_camera(self):
+        """REQ-003 AC-003-3: 候補が0個（method == "none"）なら message があり CAMERA に戻る。対戦の状態は変えない。"""
+        controller = self.make_reviewing(make_result(0), chosen=2)
+        controller.confirm_shot()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA"))
+        self.assertIsInstance(view.message, str)
+        self.assertTrue(view.message)
+        self.assertEqual(view.turn_player, 2)
+        self.assertEqual(view.placed_pieces, [])
+        self.assertEqual(view.thumbnails, [])
+
+    def test_req_003_extractor_error_is_treated_as_no_candidate(self):
+        """REQ-003 AC-003-3（6章）: Extractor が例外を出したら、候補0個と同じ扱い（message があり CAMERA）。"""
+        controller = self.make_reviewing(chosen=1)
+        self.fakes.extractor.error = RuntimeError("OpenCV の内部エラーのつもり")
+        with self.assertLogs(level="ERROR"):  # 例外は握りつぶさずログに出す（6章）
+            controller.confirm_shot()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA"))
+        self.assertTrue(view.message)
+        self.assertEqual(view.turn_player, 1)
+        self.assertEqual(view.placed_pieces, [])
+        self.assertEqual(view.thumbnails, [])
+
+    def test_req_004_retake_in_select_discards_candidates(self):
+        """REQ-004 AC-004-4: SELECT で retake() すると候補が破棄されて CAMERA になり、turn_player は変わらない。"""
+        controller = self.make_reviewing(make_result(2), chosen=2)
+        controller.confirm_shot()
+        controller.retake()
+        view = controller.view()
+        self.assertEqual(view.state, self.state("CAMERA"))
+        self.assertEqual(view.thumbnails, [])
+        self.assertEqual(view.turn_player, 2)
+        # 撮り直して1つだけ見つかれば、前の2つは残っていない
+        self.fakes.extractor.result = make_result(1)
+        controller.tick(1 / 60)
+        controller.shoot()
+        controller.confirm_shot()
+        self.assertEqual(len(controller.view().thumbnails), 1)
+
+    def test_req_006_remaining_seconds_is_none_before_aiming(self):
+        """REQ-006 AC-006-16: CAMERA・REVIEW・SELECT・CAMERA_ERROR の間、remaining_seconds が None。"""
+        controller = self.make_controller(frame=make_camera_frame())
+        self.fakes.extractor.result = make_result(2)
+        controller.start()
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("CAMERA"))
+        self.assertIsNone(controller.view().remaining_seconds)
+        controller.shoot()
+        self.assertEqual(controller.view().state, self.state("REVIEW"))
+        self.assertIsNone(controller.view().remaining_seconds)
+        controller.confirm_shot()
+        self.assertEqual(controller.view().state, self.state("SELECT"))
+        for _ in range(60):
+            controller.tick(1 / 60)
+        self.assertIsNone(controller.view().remaining_seconds)
+        controller.retake()
+        self.fakes.camera.frame = None
+        controller.tick(1 / 60)
+        self.assertEqual(controller.view().state, self.state("CAMERA_ERROR"))
+        self.assertIsNone(controller.view().remaining_seconds)
+
+    def test_req_001_view_has_turn_player_in_review_and_select(self):
+        """REQ-001 AC-001-3: REVIEW・SELECT の view() に turn_player が入っている。"""
+        for chosen in (1, 2):
+            with self.subTest(chosen=chosen):
+                controller = self.make_reviewing(make_result(2), chosen=chosen)
+                self.assertEqual(controller.view().state, self.state("REVIEW"))
+                self.assertEqual(controller.view().turn_player, chosen)
+                controller.confirm_shot()
+                self.assertEqual(controller.view().state, self.state("SELECT"))
+                self.assertEqual(controller.view().turn_player, chosen)
 
 
 if __name__ == "__main__":
