@@ -1,7 +1,7 @@
 # 追加タスクリスト（M1 vision・M2 shape）: 〈アプリ名〉
 
-- バージョン: v0.1
-- 対応: requirements.md v1.1 / design.md v0.6 / change_requests.md の CR-002・CR-003
+- バージョン: v0.2
+- 対応: requirements.md v1.2 / design.md v0.7 / change_requests.md の CR-002・CR-003
 
 ## このファイルについて
 - docs/specs/tasks.md に載っていない、M1 vision・M2 shape に関わる追加のタスクをまとめる（tasks.md への同時の書き込みでの衝突を避けるため、別のファイルにした）。
@@ -11,7 +11,7 @@
 
 ## CR-002: オブジェクトの大きさの値（TBD-27）
 
-- [ ] T-097 （テスト）config の大きさの値
+- [x] T-097 （テスト）config の大きさの値
   - 担当者: 伊藤優希（config は M4 のため。了承を得て中嶋亮介が行ってもよい）
   - 担当モジュール: M4 game（値を使うのは M2 shape）
   - ブランチ: T-097-test-size-params
@@ -21,7 +21,7 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_game_config.py`
 
-- [ ] T-098 （実装）config の大きさの値
+- [x] T-098 （実装）config の大きさの値
   - 担当者: 伊藤優希（了承を得て中嶋亮介が行ってもよい）
   - 担当モジュール: M4 game
   - ブランチ: T-098-size-params
@@ -103,3 +103,4 @@
 | バージョン | 日付 | 変更内容 |
 |------------|------|----------|
 | v0.1 | 2026-12-08 | 初版。CR-002 の T-097〜T-099・M-24、CR-003 の T-100〜T-104・M-25 を追加 |
+| v0.2 | 2026-12-08 | マージ済みの T-097（PR #111）・T-098（PR #112）を完了 [x] にした。対応する requirements.md・design.md のバージョンを CR-002 の反映後（v1.2・v0.7）に更新 |
