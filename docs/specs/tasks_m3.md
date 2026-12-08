@@ -1,7 +1,7 @@
 # 追加タスクリスト（M3 physics）: 〈アプリ名〉
 
 - バージョン: v0.5
-- 対応: requirements.md v1.4 / design.md v0.8 / change_requests.md の CR-004
+- 対応: requirements.md v1.5 / design.md v0.9 / change_requests.md の CR-004
 
 ## このファイルについて
 - docs/specs/tasks.md に載っていない、M3 physics に関わる追加のタスクをまとめる（tasks.md への同時の書き込みでの衝突を避けるため、別のファイルにした）。
