@@ -4,9 +4,11 @@ T-005 で Candidate と ExtractionResult を、T-007 で normalize_capture を�
 T-009 で make_cutout を、T-011 で Extractor のモデル読み込みと ModelLoadError を、
 T-013 で従来手法による抽出を、T-015 で YOLO の推論（前処理と検出結果の読み出し）を、
 T-016 で YOLO のマスクの復元と Candidate の作成を、
-T-113 で FastSamParams と "fastsam" の値（CR-003）を定義した。
+T-113 で FastSamParams と "fastsam" の値（CR-003）を、
+T-115 で FastSAM-s による抽出と後処理（AC-003-9）を定義した。
 """
 
+import dataclasses
 import logging
 import os
 from dataclasses import dataclass
@@ -36,6 +38,18 @@ YOLO_NUM_COEFFS = 32
 YOLO_NMS_IOU = 0.7
 # YOLO: マスクの確率をこの値で2値化する（ultralytics と同じ 0.5）
 YOLO_MASK_THRESHOLD = 0.5
+
+# FastSAM-s（CR-003）。出力は YOLOv8-seg と同じ形で、クラスは1つ（箱4＋信頼度1＋マスク係数32）
+FASTSAM_NUM_CLASSES = 1
+# 破片の統合 (d) に使わない「面のクラス」（COCO: person, chair, couch, bed, dining table, tv, laptop。DES-003）
+FASTSAM_SURFACE_CLASSES = frozenset({0, 56, 57, 59, 60, 62, 63})
+COCO_PERSON = 0
+# 「撮影画像の縁に触れる」とみなす縁からの幅（px。DES-003）
+FASTSAM_BORDER_PX = 2
+# 破片の統合 (d): YOLO のマスクを広げる大きさと、まとめた領域のすき間を埋める大きさ（px。T-104 の検証の値。
+# 仕様に定めがないため実装で決めた値）
+FASTSAM_MERGE_DILATE = 15
+FASTSAM_MERGE_CLOSE = 25
 
 
 @dataclass
@@ -162,33 +176,159 @@ def make_cutout(image: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, tuple[
     return cutout, (x, y, w, h)
 
 
+def _touches_border(mask: np.ndarray) -> bool:
+    """マスクが撮影画像の縁から FASTSAM_BORDER_PX 以内にあるか。"""
+    b = FASTSAM_BORDER_PX
+    return bool(mask[:b].any() or mask[-b:].any() or mask[:, :b].any() or mask[:, -b:].any())
+
+
+def _inside_ratio(a: np.ndarray, b: np.ndarray) -> float:
+    """マスク a の面積のうち、マスク b の中にある割合。"""
+    a = a > 0
+    return float((a & (b > 0)).sum()) / max(int(a.sum()), 1)
+
+
+def _candidate_from_mask(image: np.ndarray, mask: np.ndarray, source: str, score: float) -> Candidate | None:
+    """マスクの外側の輪郭のうち最も大きいもの1本で Candidate を作る。3点未満なら None。"""
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    contour = max(contours, key=cv2.contourArea)
+    points = contour.reshape(-1, 2)
+    if len(points) < 3:
+        return None
+    filled = np.zeros(mask.shape[:2], dtype=np.uint8)
+    cv2.drawContours(filled, [contour], -1, 255, thickness=cv2.FILLED)
+    cutout, bbox = make_cutout(image, filled)
+    return Candidate(mask=filled, contour=points.astype(np.float64), cutout=cutout, bbox=bbox,
+                     source=source, score=score)
+
+
+def _fastsam_postprocess(
+    image: np.ndarray,
+    regions: list[Candidate],
+    yolo: list[tuple[int, float, np.ndarray]],
+    params: FastSamParams,
+    score_min: float,
+) -> list[Candidate]:
+    """FastSAM の領域に AC-003-9 の後処理 (a)〜(f) を順に適用する（DES-003 手順2）。
+
+    yolo は同じ撮影画像の YOLO の検出の (クラス番号, 信頼度, マスク) の一覧。信頼度 score_min 未満は使わない。
+    """
+    height, width = image.shape[:2]
+    total = height * width
+    yolo = [(cls, score, mask) for cls, score, mask in yolo if score >= score_min]
+
+    def area(c: Candidate) -> int:
+        return int(np.count_nonzero(c.mask))
+
+    # (a) 面積
+    cands = [c for c in regions if params.min_area_ratio <= area(c) / total <= params.max_area_ratio]
+
+    # (b) 手の写り込み
+    persons = [mask for cls, _, mask in yolo if cls == COCO_PERSON]
+    cands = [c for c in cands if not any(_inside_ratio(c.mask, pm) >= params.hand_inside_ratio for pm in persons)]
+
+    # (c) 包含関係
+    areas = [area(c) for c in cands]
+    drop: set[int] = set()
+    for i, parent in enumerate(cands):
+        children = [j for j, child in enumerate(cands)
+                    if j != i and areas[j] < areas[i] and _inside_ratio(child.mask, parent.mask) >= params.contain_ratio]
+        if len(children) >= 2 and _touches_border(parent.mask):
+            drop.add(i)  # 机・マットなどの面
+        else:
+            drop.update(children)  # 物体の上の絵・模様・部品
+    cands = [c for i, c in enumerate(cands) if i not in drop]
+
+    # (d) 1つの物体が分かれた破片をまとめる
+    dilate = np.ones((FASTSAM_MERGE_DILATE, FASTSAM_MERGE_DILATE), np.uint8)
+    close = np.ones((FASTSAM_MERGE_CLOSE, FASTSAM_MERGE_CLOSE), np.uint8)
+    for cls, score, ymask in yolo:
+        if cls in FASTSAM_SURFACE_CLASSES:
+            continue
+        grown = cv2.dilate(ymask, dilate)
+        parts = [c for c in cands if _inside_ratio(c.mask, grown) >= params.contain_ratio]
+        if len(parts) < 2:
+            continue
+        union = np.zeros((height, width), dtype=np.uint8)
+        for c in parts:
+            union |= c.mask
+        union = cv2.morphologyEx(union, cv2.MORPH_CLOSE, close)
+        merged = _candidate_from_mask(image, union, "fastsam", score)
+        if merged is not None:
+            cands = [c for c in cands if not any(c is p for p in parts)] + [merged]
+
+    # (e) 画面の端で切れた物
+    def cut_at_edge(c: Candidate) -> bool:
+        if not _touches_border(c.mask):
+            return False
+        ys, xs = np.nonzero(c.mask)
+        cx, cy = xs.mean() / width, ys.mean() / height
+        band = params.edge_band
+        return cx < band or cx > 1 - band or cy < band or cy > 1 - band
+
+    cands = [c for c in cands if not cut_at_edge(c)]
+
+    # (f) 面積の大きい順に max_candidates 個まで
+    cands.sort(key=area, reverse=True)
+    return cands[:params.max_candidates]
+
+
 class Extractor:
     """撮影画像から物体の候補を抽出する（DES-003）。"""
 
-    def __init__(self, model_path: str, score_min: float = 0.5, min_area_ratio: float = 0.01):
-        """YOLOv8n-seg（ONNX）を cv2.dnn で読み込む。読めなければ ModelLoadError（6章）。"""
+    def __init__(
+        self,
+        model_path: str,
+        score_min: float = 0.5,
+        min_area_ratio: float = 0.01,
+        fastsam_model_path: str | None = None,
+        fastsam_params: FastSamParams | None = None,
+    ):
+        """YOLOv8n-seg（ONNX）と、渡されれば FastSAM-s（ONNX）を cv2.dnn で読み込む（DES-003）。
+
+        読めなければ ModelLoadError（6章）。fastsam_model_path を渡して fastsam_params が None なら ValueError。
+        """
+        if fastsam_model_path is not None and fastsam_params is None:
+            raise ValueError("fastsam_model_path を渡すときは fastsam_params も渡してください")
         self.model_path = model_path
         self.score_min = score_min
         self.min_area_ratio = min_area_ratio
-        if not os.path.isfile(model_path):
-            raise ModelLoadError(f"モデルファイルが見つかりません: {model_path}")
+        self.fastsam_model_path = fastsam_model_path
+        self.fastsam_params = fastsam_params
+        self._net = self._load_net(model_path)
+        self._fastsam_net = self._load_net(fastsam_model_path) if fastsam_model_path is not None else None
+
+    @staticmethod
+    def _load_net(path: str) -> "cv2.dnn.Net":
+        if not os.path.isfile(path):
+            raise ModelLoadError(f"モデルファイルが見つかりません: {path}")
         try:
-            net = cv2.dnn.readNetFromONNX(model_path)
+            net = cv2.dnn.readNetFromONNX(path)
         except cv2.error as e:
-            logger.exception("モデルファイルを読み込めません: %s", model_path)
-            raise ModelLoadError(f"モデルファイルを読み込めません: {model_path}") from e
+            logger.exception("モデルファイルを読み込めません: %s", path)
+            raise ModelLoadError(f"モデルファイルを読み込めません: {path}") from e
         if net.empty():
-            raise ModelLoadError(f"モデルファイルを読み込めません: {model_path}")
-        self._net = net
+            raise ModelLoadError(f"モデルファイルを読み込めません: {path}")
+        return net
 
     def extract_candidates(self, image: np.ndarray) -> ExtractionResult:
         """正規化済みの撮影画像（BGR）から候補を抽出する（DES-003）。
 
+        FastSAM-s を読み込んでいれば（CR-003）:
+          FastSAM-s の領域に AC-003-9 の後処理を適用し、候補が残ればそれを返す（method="fastsam"）。
+          残らなければ、下の手順の結果を返す（AC-003-6）。
         1. YOLO で信頼度 score_min 以上の候補があれば、それだけを返す（method="yolo"）。
         2. なければ従来手法で、面積が画像の min_area_ratio 以上の領域を返す（method="classic"）。
         3. どちらも0個なら method="none"。
         """
         _check_bgr_image(image)
+        if self._fastsam_net is not None:
+            candidates = _fastsam_postprocess(
+                image, self._fastsam_regions(image), self._yolo_masks(image), self.fastsam_params, self.score_min)
+            if candidates:
+                return ExtractionResult(candidates=candidates, method="fastsam")
         yolo_candidates = self._extract_yolo(image)
         if yolo_candidates:
             return ExtractionResult(candidates=yolo_candidates, method="yolo")
@@ -196,6 +336,58 @@ class Extractor:
         if classic_candidates:
             return ExtractionResult(candidates=classic_candidates, method="classic")
         return ExtractionResult(candidates=[], method="none")
+
+    def _fastsam_regions(self, image: np.ndarray) -> list[Candidate]:
+        """FastSAM-s の推論を行い、領域ごとの Candidate（source="fastsam"）を返す（DES-003 手順1）。
+
+        前処理・箱の読み出し・マスクの復元は YOLO と同じ。信頼度 conf 以上、NMS の IoU nms_iou。
+        """
+        params = self.fastsam_params
+        height, width = image.shape[:2]
+        lb = _letterbox_params(height, width)
+        blob = cv2.dnn.blobFromImage(
+            _letterbox(image, lb), scalefactor=1.0 / 255.0,
+            size=(YOLO_INPUT_SIZE, YOLO_INPUT_SIZE), swapRB=True, crop=False,
+        )
+        self._fastsam_net.setInput(blob)
+        output0, output1 = self._fastsam_net.forward(["output0", "output1"])
+
+        rows = output0[0].T  # (8400, 37)
+        scores = rows[:, 4]
+        keep = scores >= params.conf
+        rows, scores = rows[keep], scores[keep]
+        if len(rows) == 0:
+            return []
+        cx, cy, bw, bh = rows[:, 0], rows[:, 1], rows[:, 2], rows[:, 3]
+        x1 = np.clip((cx - bw / 2 - lb.pad_x) / lb.scale, 0, width)
+        y1 = np.clip((cy - bh / 2 - lb.pad_y) / lb.scale, 0, height)
+        x2 = np.clip((cx + bw / 2 - lb.pad_x) / lb.scale, 0, width)
+        y2 = np.clip((cy + bh / 2 - lb.pad_y) / lb.scale, 0, height)
+        boxes = [[float(a), float(b), float(c - a), float(d - b)] for a, b, c, d in zip(x1, y1, x2, y2)]
+        indices = cv2.dnn.NMSBoxes(boxes, scores.astype(float).tolist(), params.conf, params.nms_iou)
+        protos = output1[0]
+        start = 4 + FASTSAM_NUM_CLASSES
+        regions = []
+        for i in np.array(indices).reshape(-1):
+            x, y, w, h = boxes[i]
+            if w <= 0 or h <= 0:
+                continue
+            det = YoloDetection(box=(x, y, w, h), score=float(scores[i]), class_id=0,
+                                coeffs=rows[i, start:start + YOLO_NUM_COEFFS].astype(np.float32))
+            candidate = self._yolo_candidate(image, det, protos)
+            if candidate is not None:
+                regions.append(dataclasses.replace(candidate, source="fastsam"))
+        return regions
+
+    def _yolo_masks(self, image: np.ndarray) -> list[tuple[int, float, np.ndarray]]:
+        """YOLO の検出（信頼度 score_min 以上）の (クラス番号, 信頼度, マスク) の一覧（後処理 (b)(d) の補助）。"""
+        detections, protos = self._yolo_detect(image)
+        masks = []
+        for det in detections:
+            candidate = self._yolo_candidate(image, det, protos)
+            if candidate is not None:
+                masks.append((det.class_id, det.score, candidate.mask))
+        return masks
 
     def _yolo_detect(self, image: np.ndarray) -> tuple[list[YoloDetection], np.ndarray]:
         """YOLO の推論を行い、信頼度 score_min 以上の検出の一覧とマスクのプロトタイプを返す（T-015）。
