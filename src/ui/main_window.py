@@ -8,6 +8,9 @@ T-078 では、各画面の描画を Renderer に任せ、ボタンのクリッ�
 メソッドに中継する。T-079 で選択画面のサムネイルのクリック（select_candidate）を追加した。
 T-081 で落下前の操作（マウスのドラッグ・キー・ホイール）の中継を、T-082 で勝敗画面の
 「再対戦」ボタン（rematch）を追加した（ボタンの定義は renderer.py）。
+T-096（CR-001）で、毎フレーム tick の後に EffectTracker.update を呼んで演出を描き、
+blocks_input が True の間はボタン・サムネイルのクリックを controller に渡さないようにした
+（AC-001-5, AC-008-12, AC-008-13。キー・ドラッグ・ホイールは止めない。DES-018）。
 
 入力は状態によらず controller に渡す。状態に合わない操作を無視するのは controller の役目である
 （DES-014。例: SCROLLING 中の操作、AC-006-28）。
@@ -23,6 +26,7 @@ from PyQt5.QtWidgets import QMainWindow, QWidget
 
 from src.game import config
 from src.ui.coords import LetterboxTransform
+from src.ui.effects import EffectTracker
 from src.ui.renderer import Renderer, button_at
 
 TICK_INTERVAL_MS = 16  # 約60回/秒
@@ -37,6 +41,7 @@ class GameCanvas(QWidget):
     """ゲーム画面を、ウィンドウの大きさに合わせて縦横同じ倍率で描くウィジェット。
 
     view_provider は描画する GameView を返す関数（controller.view）。
+    effects_provider は (時刻, 演出の一覧) を返す関数（省略すると演出なし。DES-018）。
     マウスの左ボタンの押下・移動（押している間）・解放を、ゲーム画面座標に換算して通知する
     （NFR-004-3）。ボタンを押していないときのカーソルの移動は通知しない（AC-006-17）。
     ホイールは OS が報告する縦の回転量（angleDelta().y()）をそのまま通知する（AC-006-11, AC-006-26）。
@@ -47,10 +52,11 @@ class GameCanvas(QWidget):
     left_released = pyqtSignal()
     wheel_rotated = pyqtSignal(int)  # angleDelta().y()
 
-    def __init__(self, view_provider, parent=None) -> None:
+    def __init__(self, view_provider, parent=None, effects_provider=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self._view_provider = view_provider
+        self._effects_provider = effects_provider
         self._renderer = Renderer()
 
     def transform(self) -> LetterboxTransform | None:
@@ -65,7 +71,11 @@ class GameCanvas(QWidget):
             return
         painter = QPainter(self)
         try:
-            self._renderer.draw(painter, self._view_provider(), transform)
+            if self._effects_provider is None:
+                self._renderer.draw(painter, self._view_provider(), transform)
+            else:
+                now, effects = self._effects_provider()
+                self._renderer.draw(painter, self._view_provider(), transform, now=now, effects=effects)
         finally:
             painter.end()
 
@@ -101,7 +111,10 @@ class MainWindow(QMainWindow):
     def __init__(self, controller, parent=None) -> None:
         super().__init__(parent)
         self._controller = controller
-        self._canvas = GameCanvas(controller.view, self)
+        self._effects = EffectTracker()  # 演出の判定（DES-018）
+        self._started_at = QElapsedTimer()  # 演出の時刻（秒）の基準
+        self._started_at.start()
+        self._canvas = GameCanvas(controller.view, self, self._current_effects)
         self._canvas.left_pressed.connect(self._on_left_pressed)
         self._canvas.left_moved.connect(self._controller.drag_move)
         self._canvas.left_released.connect(self._controller.drag_end)
@@ -121,7 +134,16 @@ class MainWindow(QMainWindow):
         """前回からの経過時間（秒）で controller.tick を呼び、再描画を依頼する。"""
         dt = self._clock.restart() / 1000.0
         self._controller.tick(dt)
+        self._effects.update(self._controller.view(), self._now())
         self._canvas.update()
+
+    def _now(self) -> float:
+        """演出に使う時刻（秒、単調増加）。"""
+        return self._started_at.elapsed() / 1000.0
+
+    def _current_effects(self):
+        now = self._now()
+        return now, self._effects.active(now)
 
     def _on_left_pressed(self, gx: float, gy: float) -> None:
         """ボタン・サムネイルの上なら対応する controller のメソッドを呼ぶ（撮影・撮り直し・確定・
@@ -129,7 +151,9 @@ class MainWindow(QMainWindow):
         クリックを drop には渡さない（AC-006-19）。"""
         button = button_at(self._controller.view(), gx, gy)
         if button is not None:
-            getattr(self._controller, button.action)(*button.args)
+            # 演出の間はボタン・サムネイルのクリックを受け付けない（AC-001-5, AC-008-12, AC-008-13）
+            if not self._effects.blocks_input(self._now()):
+                getattr(self._controller, button.action)(*button.args)
             return
         self._controller.drag_start(gx, gy)
 

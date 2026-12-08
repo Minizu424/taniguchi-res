@@ -9,6 +9,12 @@ T-095（CR-001）で、プレイヤーの色（1 = 赤、2 = 青）による次�
 - 対戦中（勝敗の表示中を除く）は、ゲーム画面の外周をターンプレイヤーの色の枠で囲む（AC-001-7）。
 - オブジェクトの縁を、落としたプレイヤー（落下前ならターンプレイヤー）の色で描く（AC-001-6）。
 - 残り5秒以下の間、残り時間の数字を、数字が変わるたびに大きくしてから元の大きさに戻す（AC-006-29）。
+T-096（CR-001）で、EffectTracker（DES-018）の演出を描くようにした（requirements.md 4章 ⑤⑦）。
+- first_player・turn: 画面の中央にプレイヤーの色の帯を横から滑り込ませ、「先攻はプレイヤーN！」
+  「プレイヤーNのターン！」を大きく出す（AC-001-5）。
+- safe: 「セーフ！」を、はずむように大きくしてから消す（AC-008-12）。
+- collapse: ゲーム画面を揺らし「崩壊！」を出す。この間は勝敗のパネルと「再対戦」ボタンを描かない（AC-008-13）。
+- confetti: 勝敗のパネルの後ろに、勝者の色の紙吹雪を降らせる（AC-009-7）。
 
 ゲーム画面では、ワールド座標（design.md 3.2）の土台・床・オブジェクトを
 screen_y = world_y − view_top_y で画面に置く。GameView の held_piece・placed_pieces の Pose は
@@ -24,21 +30,25 @@ Renderer はゲームのルール（判定・状態遷移）を持たず、GameV
 対応REQ: REQ-001（AC-001-3）、REQ-002（AC-002-1〜AC-002-4, AC-002-7）、REQ-003（AC-003-1, AC-003-3）、
 REQ-004（AC-004-1〜AC-004-5）、REQ-005（AC-005-1）、REQ-006（AC-006-7, AC-006-13, AC-006-27）、
 REQ-008（AC-008-3, AC-008-5, AC-008-10, AC-008-11）、REQ-009（AC-009-1, AC-009-3）、
-REQ-009（AC-009-3）、NFR-004（NFR-004-2）、CR-001: REQ-001（AC-001-6, AC-001-7）、REQ-006（AC-006-29）
+REQ-009（AC-009-3）、NFR-004（NFR-004-2）、CR-001: REQ-001（AC-001-5, AC-001-6, AC-001-7）、REQ-006（AC-006-29）、
+REQ-008（AC-008-12, AC-008-13）、REQ-009（AC-009-7）
 """
 
+import math
+import random
 import time
 from dataclasses import dataclass
 
 import numpy as np
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
+from PyQt5.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPolygonF
 
 from src.game import config
 from src.game.controller import GameState, GameView
 from src.shape.piece_shape import PieceShape
 from src.physics.world import Pose
 from src.ui.coords import LetterboxTransform
+from src.ui.effects import COLLAPSE, CONFETTI, FIRST_PLAYER, SAFE, TURN, Effect
 
 BAR_COLOR = QColor(0, 0, 0)  # 余りの黒い帯（NFR-004-2）
 GAME_BACKGROUND_COLOR = QColor(235, 235, 235)  # ゲーム画面の背景
@@ -69,6 +79,19 @@ PIECE_OUTLINE_WIDTH = 4  # オブジェクトの縁の太さ（AC-001-6）
 TIME_FONT_PX = 34
 TIME_PULSE_SCALE = 1.45  # 残り5秒以下で、数字が変わった直後の拡大率（AC-006-29）
 TIME_PULSE_SECONDS = 0.6  # 拡大から元の大きさに戻るまでの時間（1秒ごとにくり返す）
+
+# 演出（CR-001。DES-018 の Effect を描く）
+BANNER_RECT = QRectF(0, 280, config.SCREEN_W, 160)  # 「プレイヤーNのターン！」の帯（AC-001-5）
+BANNER_FONT_PX = 84
+BANNER_SLIDE = 0.18  # 帯が滑り込む・出ていく時間（演出の長さに対する割合）
+EFFECT_TEXT_COLOR = QColor(255, 255, 255)
+EFFECT_OUTLINE_COLOR = QColor(20, 20, 30)
+SAFE_FONT_PX = 150  # 「セーフ！」（AC-008-12）
+COLLAPSE_FONT_PX = 170  # 「崩壊！」（AC-008-13）
+COLLAPSE_COLOR = QColor(235, 40, 40)
+SHAKE_PX = 18  # 崩壊のときの画面の揺れの大きさ（始め。だんだん小さくする）
+SHAKE_HZ = 22.0
+CONFETTI_COUNT = 90  # 紙吹雪の枚数（NFR-002 のため控えめにする）
 
 RESULT_SHADE_COLOR = QColor(0, 0, 0, 90)  # 勝敗の表示中にゲーム画面を少し暗くする
 RESULT_PANEL_COLOR = QColor(255, 255, 255, 235)
@@ -200,15 +223,26 @@ class Renderer:
         # 残り時間の数字が最後に変わった時刻（AC-006-29 の拡大・縮小に使う）
         self._last_seconds: int | None = None
         self._seconds_changed_at = 0.0
+        self._now = 0.0
+        self._effects: dict[str, Effect] = {}
+        # 紙吹雪の1枚ずつの動き（毎回同じになるよう、決まった種から作る）
+        rng = random.Random(7)
+        self._confetti = [
+            (rng.random(), rng.random(), rng.uniform(8, 16), rng.uniform(5, 9), rng.random() * 2 * math.pi,
+             rng.uniform(0.6, 1.4), rng.choice((0, 1, 2)))
+            for _ in range(CONFETTI_COUNT)
+        ]
 
     def draw(self, painter: QPainter, view: GameView | None, transform: LetterboxTransform,
-             now: float | None = None) -> None:
+             now: float | None = None, effects: list[Effect] | tuple = ()) -> None:
         """ウィンドウ全体を黒く塗り、ゲーム画面を transform に従って描く（NFR-004-2）。
 
         painter はウィンドウ座標のもの。この関数の中でゲーム画面座標に切り替える。
         now は秒（単調増加）。省略すると time.monotonic() を使う（残り時間の拡大・縮小に使う）。
+        effects は EffectTracker.active(now) の結果（DES-018）。
         """
         self._now = time.monotonic() if now is None else now
+        self._effects = {effect.kind: effect for effect in effects}
         window = painter.window()
         painter.fillRect(window, BAR_COLOR)
         painter.save()
@@ -223,7 +257,14 @@ class Renderer:
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
             if view is not None:
+                collapse = self._effects.get(COLLAPSE)
+                if collapse is not None:
+                    # 崩壊の揺れ（AC-008-13）。表示範囲（view_top_y）は変えず、描く位置だけをずらす
+                    amplitude = SHAKE_PX * (1.0 - collapse.progress)
+                    phase = collapse.progress * SHAKE_HZ * 2 * math.pi
+                    painter.translate(amplitude * math.sin(phase), amplitude * 0.6 * math.cos(phase * 1.3))
                 self._draw_game(painter, view)
+                self._draw_effects(painter)
         finally:
             painter.restore()
 
@@ -240,12 +281,14 @@ class Renderer:
             self._draw_thumbnails(painter, view.thumbnails)
         elif view.state in GAME_STATES:
             self._draw_world(painter, view)
-            if view.state == GameState.RESULT:
+            # 「崩壊！」の間は勝敗を描かない（AC-008-13）
+            if view.state == GameState.RESULT and COLLAPSE not in self._effects:
                 self._draw_result(painter, view)
         if view.state != GameState.CAMERA_ERROR:
             self._draw_message(painter, view.message)
-        for button in buttons_for(view):
-            self._draw_button(painter, button)
+        if not (view.state == GameState.RESULT and COLLAPSE in self._effects):
+            for button in buttons_for(view):
+                self._draw_button(painter, button)
         self._draw_header(painter, view)
         self._draw_turn_frame(painter, view)
 
@@ -348,6 +391,9 @@ class Renderer:
         ゲーム画面（T-080）の上に重ねる。「再対戦」ボタンは buttons_for で描く。
         """
         painter.fillRect(QRectF(0, 0, config.SCREEN_W, config.SCREEN_H), RESULT_SHADE_COLOR)
+        confetti = self._effects.get(CONFETTI)
+        if confetti is not None:
+            self._draw_confetti(painter, confetti)
         painter.setPen(QPen(RESULT_PANEL_BORDER_COLOR, 3))
         painter.setBrush(RESULT_PANEL_COLOR)
         painter.drawRoundedRect(RESULT_PANEL_RECT, 16, 16)
@@ -437,3 +483,103 @@ class Renderer:
         painter.setPen(QPen(BUTTON_TEXT_COLOR))
         painter.setFont(_font(30, bold=True))
         painter.drawText(button.rect, Qt.AlignCenter, button.label)
+
+    # --- 演出（CR-001、DES-018） ---
+
+    def _draw_effects(self, painter: QPainter) -> None:
+        """画面の中央に出す大きな文字の演出（AC-001-5, AC-008-12, AC-008-13）。"""
+        for kind in (FIRST_PLAYER, TURN):
+            effect = self._effects.get(kind)
+            if effect is not None:
+                text = (f"先攻はプレイヤー{effect.player}！" if kind == FIRST_PLAYER
+                        else f"プレイヤー{effect.player}のターン！")
+                self._draw_banner(painter, text, player_color(effect.player), effect.progress)
+        safe = self._effects.get(SAFE)
+        if safe is not None:
+            self._draw_pop_text(painter, "セーフ！", player_color(safe.player), SAFE_FONT_PX, safe.progress)
+        collapse = self._effects.get(COLLAPSE)
+        if collapse is not None:
+            self._draw_pop_text(painter, "崩壊！", COLLAPSE_COLOR, COLLAPSE_FONT_PX, collapse.progress)
+
+    def _draw_banner(self, painter: QPainter, text: str, color: QColor, progress: float) -> None:
+        """プレイヤーの色の帯を左から滑り込ませ、少し止めて右へ出す（AC-001-5）。"""
+        if progress < BANNER_SLIDE:
+            t = progress / BANNER_SLIDE
+            x = -config.SCREEN_W * (1.0 - t) ** 3  # 速く入って、ゆっくり止まる
+        elif progress > 1.0 - BANNER_SLIDE:
+            t = (progress - (1.0 - BANNER_SLIDE)) / BANNER_SLIDE
+            x = config.SCREEN_W * t ** 3
+        else:
+            x = 0.0
+        painter.save()
+        try:
+            painter.fillRect(QRectF(0, 0, config.SCREEN_W, config.SCREEN_H), QColor(0, 0, 0, 70))
+            painter.translate(x, 0)
+            band = QColor(color)
+            band.setAlpha(235)
+            painter.fillRect(BANNER_RECT, band)
+            painter.fillRect(QRectF(BANNER_RECT.left(), BANNER_RECT.top() - 8, BANNER_RECT.width(), 6),
+                             EFFECT_TEXT_COLOR)
+            painter.fillRect(QRectF(BANNER_RECT.left(), BANNER_RECT.bottom() + 2, BANNER_RECT.width(), 6),
+                             EFFECT_TEXT_COLOR)
+            self._draw_outlined_text(painter, BANNER_RECT, text, _font(BANNER_FONT_PX, bold=True),
+                                     EFFECT_TEXT_COLOR)
+        finally:
+            painter.restore()
+
+    def _draw_pop_text(self, painter: QPainter, text: str, color: QColor, font_px: int, progress: float) -> None:
+        """文字をはずむように大きくしてから少し戻し、最後に薄くして消す（AC-008-12, AC-008-13）。"""
+        if progress < 0.25:
+            t = progress / 0.25
+            scale = 0.3 + 0.95 * math.sin(t * math.pi / 2)  # 0.3 → 1.25
+        elif progress < 0.4:
+            t = (progress - 0.25) / 0.15
+            scale = 1.25 - 0.25 * t  # 1.25 → 1.0
+        else:
+            scale = 1.0
+        opacity = 1.0 if progress < 0.8 else max(0.0, (1.0 - progress) / 0.2)
+        painter.save()
+        try:
+            painter.setOpacity(opacity)
+            painter.translate(config.SCREEN_W / 2, config.SCREEN_H / 2)
+            painter.scale(scale, scale)
+            box = QRectF(-config.SCREEN_W / 2, -font_px, config.SCREEN_W, 2 * font_px)
+            self._draw_outlined_text(painter, box, text, _font(font_px, bold=True), color)
+        finally:
+            painter.restore()
+
+    @staticmethod
+    def _draw_outlined_text(painter: QPainter, rect: QRectF, text: str, font: QFont, color: QColor) -> None:
+        """太い縁取りのついた文字（背景の色によらず読めるように）。"""
+        metrics = QFontMetricsF(font)
+        width = metrics.horizontalAdvance(text)
+        x = rect.center().x() - width / 2
+        y = rect.center().y() + (metrics.ascent() - metrics.descent()) / 2
+        path = QPainterPath()
+        path.addText(QPointF(x, y), font, text)
+        pen = QPen(EFFECT_OUTLINE_COLOR, max(4.0, font.pixelSize() / 10))
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.strokePath(path, pen)
+        painter.fillPath(path, color)
+
+    def _draw_confetti(self, painter: QPainter, effect: Effect) -> None:
+        """勝者の色（明るさを3段階に変える）の紙吹雪を、上から降らせる（AC-009-7）。"""
+        base = player_color(effect.player)
+        shades = (base, base.lighter(150), base.darker(140))
+        height = config.SCREEN_H + 40
+        painter.save()
+        try:
+            painter.setPen(Qt.NoPen)
+            for x0, phase, w, h, spin, speed, shade in self._confetti:
+                fall = (effect.progress * speed + phase) % 1.0
+                y = fall * height - 20
+                x = x0 * config.SCREEN_W + 30 * math.sin(2 * math.pi * (fall * 2 + phase))
+                angle = math.degrees(spin + fall * 4 * math.pi * speed)
+                painter.save()
+                painter.translate(x, y)
+                painter.rotate(angle)
+                painter.setBrush(shades[shade])
+                painter.drawRect(QRectF(-w / 2, -h / 2, w, h))
+                painter.restore()
+        finally:
+            painter.restore()
