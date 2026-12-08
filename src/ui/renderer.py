@@ -4,6 +4,11 @@ T-078 では、撮影（CAMERA）・撮影画像の確認（REVIEW）・カメ�
 すべての画面に出すターンプレイヤー・勝利数の表示を描く。T-079 で選択（SELECT）の画面を追加した。
 T-080 でゲーム画面（SCROLLING・AIMING・SIMULATING・RESULT の背景）を、T-082 で勝敗の表示と
 「再対戦」ボタンを追加した。勝敗の表示中も表示範囲は変えず、そのときの view_top_y で描く（AC-008-10）。
+T-095（CR-001）で、プレイヤーの色（1 = 赤、2 = 青）による次の表示を追加した（requirements.md 4章 ①②④⑥）。
+- ヘッダーのターンプレイヤーの表示を、その色の帯（バッジ）の上に文字の高さ 40px で描く（AC-001-7）。
+- 対戦中（勝敗の表示中を除く）は、ゲーム画面の外周をターンプレイヤーの色の枠で囲む（AC-001-7）。
+- オブジェクトの縁を、落としたプレイヤー（落下前ならターンプレイヤー）の色で描く（AC-001-6）。
+- 残り5秒以下の間、残り時間の数字を、数字が変わるたびに大きくしてから元の大きさに戻す（AC-006-29）。
 
 ゲーム画面では、ワールド座標（design.md 3.2）の土台・床・オブジェクトを
 screen_y = world_y − view_top_y で画面に置く。GameView の held_piece・placed_pieces の Pose は
@@ -19,14 +24,15 @@ Renderer はゲームのルール（判定・状態遷移）を持たず、GameV
 対応REQ: REQ-001（AC-001-3）、REQ-002（AC-002-1〜AC-002-4, AC-002-7）、REQ-003（AC-003-1, AC-003-3）、
 REQ-004（AC-004-1〜AC-004-5）、REQ-005（AC-005-1）、REQ-006（AC-006-7, AC-006-13, AC-006-27）、
 REQ-008（AC-008-3, AC-008-5, AC-008-10, AC-008-11）、REQ-009（AC-009-1, AC-009-3）、
-REQ-009（AC-009-3）、NFR-004（NFR-004-2）
+REQ-009（AC-009-3）、NFR-004（NFR-004-2）、CR-001: REQ-001（AC-001-6, AC-001-7）、REQ-006（AC-006-29）
 """
 
+import time
 from dataclasses import dataclass
 
 import numpy as np
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPen
+from PyQt5.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
 
 from src.game import config
 from src.game.controller import GameState, GameView
@@ -53,6 +59,17 @@ GAME_HEADER_COLOR = QColor(50, 50, 60, 150)  # ゲーム画面の上部の帯（
 TIME_COLOR = QColor(255, 255, 255)  # 残り時間（通常）
 TIME_WARNING_COLOR = QColor(255, 70, 70)  # 残り時間（残り5秒以下。AC-006-27）
 
+# プレイヤーの色（AC-001-7。CR-001 でプレイヤー1 = 赤、プレイヤー2 = 青と決めた）
+PLAYER_COLORS = {1: QColor(225, 55, 55), 2: QColor(45, 105, 225)}
+FINISHED_BADGE_COLOR = QColor(90, 90, 100)  # 勝敗の表示中の「対戦終了」の帯
+TURN_FONT_PX = 40  # ターンプレイヤーの表示の文字の高さ（AC-001-7。40px 以上）
+TURN_BADGE_PAD_X = 22  # 帯の左右の余白
+FRAME_WIDTH = 10  # 外周の枠の太さ（AC-001-7）
+PIECE_OUTLINE_WIDTH = 4  # オブジェクトの縁の太さ（AC-001-6）
+TIME_FONT_PX = 34
+TIME_PULSE_SCALE = 1.45  # 残り5秒以下で、数字が変わった直後の拡大率（AC-006-29）
+TIME_PULSE_SECONDS = 0.6  # 拡大から元の大きさに戻るまでの時間（1秒ごとにくり返す）
+
 RESULT_SHADE_COLOR = QColor(0, 0, 0, 90)  # 勝敗の表示中にゲーム画面を少し暗くする
 RESULT_PANEL_COLOR = QColor(255, 255, 255, 235)
 RESULT_PANEL_BORDER_COLOR = QColor(50, 50, 60)
@@ -70,8 +87,8 @@ RESULT_BUTTON_Y = 445
 GAME_STATES = (GameState.SCROLLING, GameState.AIMING, GameState.SIMULATING, GameState.RESULT)
 
 # 画面の配置（ゲーム画面座標。仮。requirements.md 4章の画面仕様が空欄のため）
-HEADER_RECT = QRectF(0, 0, config.SCREEN_W, 56)
-IMAGE_RECT = QRectF(200, 72, 880, 495)  # カメラの映像・撮影画像を縦横比を保って収める枠
+HEADER_RECT = QRectF(0, 0, config.SCREEN_W, 72)  # 40px の文字の帯が外周の枠の内側に入る高さ（AC-001-7）
+IMAGE_RECT = QRectF(200, 80, 880, 487)  # カメラの映像・撮影画像を縦横比を保って収める枠
 MESSAGE_RECT = QRectF(0, 574, config.SCREEN_W, 44)
 BUTTON_W, BUTTON_H = 220, 72
 BUTTON_Y = 632
@@ -82,7 +99,7 @@ ERROR_MESSAGE_RECT = QRectF(140, 220, config.SCREEN_W - 280, 160)
 THUMBNAIL_CELL = int(config.SIZE_PARAMS.length_max) + 12
 THUMBNAIL_GAP = 12
 THUMBNAIL_COLUMNS = 4
-THUMBNAIL_TOP = 72
+THUMBNAIL_TOP = 80
 
 
 @dataclass(frozen=True)
@@ -171,14 +188,27 @@ def _font(pixel_size: int, bold: bool = False) -> QFont:
     return font
 
 
+def player_color(player: int) -> QColor:
+    """プレイヤーの色（AC-001-7）。"""
+    return PLAYER_COLORS.get(player, FINISHED_BADGE_COLOR)
+
+
 class Renderer:
     """GameView を描く。"""
 
-    def draw(self, painter: QPainter, view: GameView | None, transform: LetterboxTransform) -> None:
+    def __init__(self) -> None:
+        # 残り時間の数字が最後に変わった時刻（AC-006-29 の拡大・縮小に使う）
+        self._last_seconds: int | None = None
+        self._seconds_changed_at = 0.0
+
+    def draw(self, painter: QPainter, view: GameView | None, transform: LetterboxTransform,
+             now: float | None = None) -> None:
         """ウィンドウ全体を黒く塗り、ゲーム画面を transform に従って描く（NFR-004-2）。
 
         painter はウィンドウ座標のもの。この関数の中でゲーム画面座標に切り替える。
+        now は秒（単調増加）。省略すると time.monotonic() を使う（残り時間の拡大・縮小に使う）。
         """
+        self._now = time.monotonic() if now is None else now
         window = painter.window()
         painter.fillRect(window, BAR_COLOR)
         painter.save()
@@ -217,26 +247,74 @@ class Renderer:
         for button in buttons_for(view):
             self._draw_button(painter, button)
         self._draw_header(painter, view)
+        self._draw_turn_frame(painter, view)
 
     def _draw_header(self, painter: QPainter, view: GameView) -> None:
-        """ターンプレイヤーと両者の勝利数（AC-001-3, AC-009-3）。ゲーム画面では残り時間も（AC-006-13）。"""
+        """ターンプレイヤーと両者の勝利数（AC-001-3, AC-001-7, AC-009-3）。ゲーム画面では残り時間も（AC-006-13）。"""
         in_game = view.state in GAME_STATES
         painter.fillRect(HEADER_RECT, GAME_HEADER_COLOR if in_game else HEADER_COLOR)
+        self._draw_turn_badge(painter, view)
         painter.setPen(HEADER_TEXT_COLOR)
-        painter.setFont(_font(28, bold=True))
-        text_rect = HEADER_RECT.adjusted(24, 0, -24, 0)
-        # 勝敗の表示中は対戦が終わっているので、ターンではなく「対戦終了」と出す
-        turn_text = "対戦終了" if view.state == GameState.RESULT else f"プレイヤー{view.turn_player}のターン"
-        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, turn_text)
         painter.setFont(_font(24))
         wins_1, wins_2 = view.wins
+        text_rect = HEADER_RECT.adjusted(24, FRAME_WIDTH / 2, -24 - FRAME_WIDTH, 0)
         painter.drawText(text_rect, Qt.AlignRight | Qt.AlignVCenter,
                          f"勝利数  プレイヤー1: {wins_1}   プレイヤー2: {wins_2}")
         if in_game and view.remaining_seconds is not None:
-            # 残り5秒以下は赤、それ以外は通常の色（AC-006-27）
+            self._draw_remaining(painter, view)
+
+    def _draw_turn_badge(self, painter: QPainter, view: GameView) -> None:
+        """「プレイヤーNのターン」を、ターンプレイヤーの色の帯の上に 40px の文字で描く（AC-001-3, AC-001-7）。
+
+        勝敗の表示中は対戦が終わっているので、灰色の帯に「対戦終了」と出す。
+        """
+        if view.state == GameState.RESULT:
+            text, color = "対戦終了", FINISHED_BADGE_COLOR
+        else:
+            text, color = f"プレイヤー{view.turn_player}のターン", player_color(view.turn_player)
+        font = _font(TURN_FONT_PX, bold=True)
+        text_w = QFontMetricsF(font).horizontalAdvance(text)
+        # 外周の枠（FRAME_WIDTH）の内側に置く
+        badge = QRectF(FRAME_WIDTH + 8, FRAME_WIDTH + 4, text_w + 2 * TURN_BADGE_PAD_X,
+                       HEADER_RECT.height() - FRAME_WIDTH - 10)
+        painter.setPen(QPen(HEADER_TEXT_COLOR, 2))
+        painter.setBrush(color)
+        painter.drawRoundedRect(badge, 12, 12)
+        painter.setBrush(Qt.NoBrush)
+        painter.setFont(font)
+        painter.drawText(badge, Qt.AlignCenter, text)
+
+    def _draw_remaining(self, painter: QPainter, view: GameView) -> None:
+        """残り時間（AC-006-13）。5秒以下は赤（AC-006-27）にし、数字が変わるたびに大きくしてから
+        元の大きさに戻す（AC-006-29）。"""
+        if view.remaining_seconds != self._last_seconds:
+            self._last_seconds = view.remaining_seconds
+            self._seconds_changed_at = self._now
+        scale = 1.0
+        if view.time_warning:
+            elapsed = self._now - self._seconds_changed_at
+            t = min(max(elapsed / TIME_PULSE_SECONDS, 0.0), 1.0)
+            scale = 1.0 + (TIME_PULSE_SCALE - 1.0) * (1.0 - t) ** 2
+        painter.save()
+        try:
+            center = HEADER_RECT.center() + QPointF(0, FRAME_WIDTH / 2)
+            painter.translate(center)
+            painter.scale(scale, scale)
             painter.setPen(TIME_WARNING_COLOR if view.time_warning else TIME_COLOR)
-            painter.setFont(_font(34, bold=True))
-            painter.drawText(HEADER_RECT, Qt.AlignCenter, f"残り {view.remaining_seconds} 秒")
+            painter.setFont(_font(TIME_FONT_PX, bold=True))
+            box = QRectF(-200, -HEADER_RECT.height() / 2, 400, HEADER_RECT.height())
+            painter.drawText(box, Qt.AlignCenter, f"残り {view.remaining_seconds} 秒")
+        finally:
+            painter.restore()
+
+    def _draw_turn_frame(self, painter: QPainter, view: GameView) -> None:
+        """対戦中（勝敗の表示中を除く）、ゲーム画面の外周をターンプレイヤーの色の枠で囲む（AC-001-7）。"""
+        if view.state == GameState.RESULT:
+            return
+        half = FRAME_WIDTH / 2
+        painter.setPen(QPen(player_color(view.turn_player), FRAME_WIDTH))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(QRectF(half, half, config.SCREEN_W - FRAME_WIDTH, config.SCREEN_H - FRAME_WIDTH))
 
     # --- ゲーム画面 ---
 
@@ -256,11 +334,13 @@ class Renderer:
         painter.setBrush(BASE_COLOR)
         painter.drawRect(QRectF(bx, by - top, bw, bh))
         painter.setBrush(Qt.NoBrush)
-        for shape, pose in view.placed_pieces:
-            self._draw_piece(painter, shape, pose, top)
+        # 縁は落としたプレイヤーの色（AC-001-6）。数が合わないときは縁を描かない
+        players = view.placed_players if len(view.placed_players) == len(view.placed_pieces) else []
+        for index, (shape, pose) in enumerate(view.placed_pieces):
+            self._draw_piece(painter, shape, pose, top, players[index] if players else None)
         if view.held_piece is not None:
             shape, pose = view.held_piece
-            self._draw_piece(painter, shape, pose, top)
+            self._draw_piece(painter, shape, pose, top, view.turn_player)
 
     def _draw_result(self, painter: QPainter, view: GameView) -> None:
         """勝者・敗者、崩壊の理由（result_message）、両者の勝利数（AC-008-3, AC-008-10, AC-009-3）。
@@ -290,8 +370,12 @@ class Renderer:
         painter.drawText(RESULT_WINS_RECT, Qt.AlignCenter,
                          f"勝利数   プレイヤー1: {wins_1}   プレイヤー2: {wins_2}")
 
-    def _draw_piece(self, painter: QPainter, shape: PieceShape, pose: Pose, view_top_y: float) -> None:
-        """切り抜き画像を、重心がワールド座標 (pose.x, pose.y) に来るよう置き、重心のまわりに回して描く（D-10）。"""
+    def _draw_piece(self, painter: QPainter, shape: PieceShape, pose: Pose, view_top_y: float,
+                    player: int | None = None) -> None:
+        """切り抜き画像を、重心がワールド座標 (pose.x, pose.y) に来るよう置き、重心のまわりに回して描く（D-10）。
+
+        player があれば、輪郭（vertices。重心が原点）をそのプレイヤーの色で縁取る（AC-001-6）。
+        """
         qimage = bgr_to_qimage(shape.cutout)
         cx, cy = shape.centroid_in_cutout
         painter.save()
@@ -299,6 +383,13 @@ class Renderer:
             painter.translate(pose.x, pose.y - view_top_y)
             painter.rotate(pose.angle_deg)  # y が下向きの座標なので、正の角度で右回り
             painter.drawImage(QPointF(-cx, -cy), qimage)
+            if player is not None and len(shape.vertices) >= 3:
+                outline = QPolygonF([QPointF(float(x), float(y)) for x, y in shape.vertices])
+                pen = QPen(player_color(player), PIECE_OUTLINE_WIDTH)
+                pen.setJoinStyle(Qt.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.NoBrush)
+                painter.drawPolygon(outline)
         finally:
             painter.restore()
 
