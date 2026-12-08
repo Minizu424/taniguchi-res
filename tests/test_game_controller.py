@@ -35,6 +35,7 @@ GAME_VIEW_FIELDS = [
     "state", "turn_player", "wins", "preview_frame", "shot_image", "thumbnails",
     "message", "view_top_y", "held_piece", "placed_pieces", "remaining_seconds",
     "time_warning", "winner", "result_message",
+    "placed_players",  # design.md v0.6（CR-001、T-091）
 ]
 
 
