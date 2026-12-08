@@ -40,15 +40,13 @@ CAPTURE_LONG_SIDE = 1280  # 撮影画像の正規化後の長辺（design.md 9�
 # --- ゲーム内形状（REQ-005） ---
 MAX_VERTICES = 300  # AC-005-11
 
-# 大きさのパラメータ（M2 に渡す）。値はすべて仮（TBD-27）。
-# 面積・長さは requirements.md TBD-27 の例（土台の幅 500px を基準に、
-# 面積は幅の2乗の 1%〜15%、長さは幅の 10%〜50%）から置いた。
+# 大きさのパラメータ（M2 に渡す）。値はすべて暫定値（TBD-27、CR-002）。試遊で見直す。
 SIZE_PARAMS = SizeParams(
-    base_scale=0.5,  # 仮（TBD-27）。撮影画像のピクセル → ゲーム画面の px
-    area_min=2500.0,  # 仮（TBD-27）。px²（500² × 1%）
-    area_max=37500.0,  # 仮（TBD-27）。px²（500² × 15%）
-    length_min=50.0,  # 仮（TBD-27）。px（500 × 10%）
-    length_max=250.0,  # 仮（TBD-27）。px（500 × 50%）
+    base_scale=0.15,  # 暫定値（TBD-27、CR-002）。撮影画像のピクセル → ゲーム画面の px（AC-005-4）
+    area_min=2500.0,  # 暫定値（TBD-27、CR-002）。px²（AC-005-6）
+    area_max=20000.0,  # 暫定値（TBD-27、CR-002）。px²（AC-005-6）
+    length_min=50.0,  # 暫定値（TBD-27、CR-002）。px（AC-005-7）
+    length_max=180.0,  # 暫定値（TBD-27、CR-002）。px（AC-005-7）
     max_vertices=MAX_VERTICES,
 )
 
