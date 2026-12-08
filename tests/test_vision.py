@@ -943,3 +943,333 @@ class TestCameraWithFakeCapture(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# T-114: FastSAM-s による抽出と後処理（REQ-003 AC-003-5, AC-003-6, AC-003-9, AC-003-10 / DES-003、CR-003）
+# ---------------------------------------------------------------------------
+
+FASTSAM_MODEL_PATH = os.path.join(REPO_ROOT, "models", "FastSAM-s.onnx")
+EXTRA_DIR = os.path.join(REPO_ROOT, "data", "test_images", "extraction_extra")
+EXTRA_NAMES = [f"extra_{i:02d}.png" for i in range(1, 11)]
+EXTRA_BOXES_PATH = os.path.join(REPO_ROOT, "tests", "data", "extraction_extra_boxes.json")
+
+# COCO のクラス番号（design.md DES-003 の「面のクラス」と、テストで使う物のクラス）
+COCO_PERSON = 0
+COCO_DINING_TABLE = 60
+COCO_CUP = 41
+
+# 合成のテストで使う撮影画像の大きさ。面積の比: 0.5% = 200px、50% = 20000px
+SYN_W, SYN_H = 200, 200
+
+
+def syn_mask(x, y, w, h):
+    """SYN_W × SYN_H の画像の中の長方形 (x, y, w, h) を 255 にしたマスク。"""
+    import numpy as np
+
+    mask = np.zeros((SYN_H, SYN_W), dtype=np.uint8)
+    mask[y:y + h, x:x + w] = 255
+    return mask
+
+
+def syn_region(extraction, mask, score=0.9):
+    """FastSAM の領域1つ（source="fastsam" の Candidate）をマスクから作る。"""
+    import cv2
+    import numpy as np
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contour = max(contours, key=cv2.contourArea).reshape(-1, 2).astype(np.float64)
+    image = np.full((SYN_H, SYN_W, 3), 128, dtype=np.uint8)
+    cutout, bbox = extraction.make_cutout(image, mask)
+    return extraction.Candidate(mask=mask, contour=contour, cutout=cutout, bbox=bbox, source="fastsam", score=score)
+
+
+def syn_image():
+    import numpy as np
+
+    return np.full((SYN_H, SYN_W, 3), 128, dtype=np.uint8)
+
+
+def boxes_of(candidates):
+    return sorted(tuple(c.bbox) for c in candidates)
+
+
+class TestFastSamPostprocess(unittest.TestCase):
+    """T-114: AC-003-9 の後処理 (a)〜(f)。FastSAM と YOLO の結果は合成したマスクで与える（DES-003 手順2）。
+
+    後処理は `_fastsam_postprocess(image, regions, yolo, params, score_min)` で行う。
+    yolo は YOLO の検出の (クラス番号, 信頼度, マスク) の一覧。
+    """
+
+    def run_post(self, regions, yolo=(), **overrides):
+        extraction = load_extraction()
+        params = make_fastsam_params(extraction, **overrides)
+        return extraction._fastsam_postprocess(syn_image(), list(regions), list(yolo), params, 0.5)
+
+    def test_req_003_ac_003_9_a_removes_too_small_and_too_large_regions(self):
+        """REQ-003 (AC-003-9 (a)): 面積が 0.5% 未満・50% 超の領域を除き、範囲内の領域は残す。"""
+        extraction = load_extraction()
+        small = syn_region(extraction, syn_mask(20, 20, 10, 10))      # 100px = 0.25%
+        middle = syn_region(extraction, syn_mask(70, 70, 60, 60))     # 3600px = 9%
+        large = syn_region(extraction, syn_mask(30, 30, 150, 150))    # 22500px = 56%
+        result = self.run_post([small, middle, large])
+        self.assertEqual(boxes_of(result), [(70, 70, 60, 60)])
+
+    def test_req_003_ac_003_9_b_removes_regions_inside_a_person(self):
+        """REQ-003 (AC-003-9 (b)): YOLO の person（信頼度 0.5 以上）の中に 6割以上入る領域（手）を除く。"""
+        extraction = load_extraction()
+        hand = syn_region(extraction, syn_mask(40, 60, 40, 40))
+        thing = syn_region(extraction, syn_mask(110, 60, 40, 40))
+        person = (COCO_PERSON, 0.9, syn_mask(35, 55, 50, 50))
+        result = self.run_post([hand, thing], yolo=[person])
+        self.assertEqual(boxes_of(result), [(110, 60, 40, 40)])
+
+    def test_req_003_ac_003_9_b_keeps_regions_when_person_score_is_low(self):
+        """REQ-003 (AC-003-9 (b)): person の信頼度が 0.5 未満なら除かない。"""
+        extraction = load_extraction()
+        hand = syn_region(extraction, syn_mask(40, 60, 40, 40))
+        person = (COCO_PERSON, 0.4, syn_mask(35, 55, 50, 50))
+        result = self.run_post([hand], yolo=[person])
+        self.assertEqual(boxes_of(result), [(40, 60, 40, 40)])
+
+    def test_req_003_ac_003_9_c_removes_one_child_inside_an_object(self):
+        """REQ-003 (AC-003-9 (c)): 縁に触れない親が子を1つ含むとき、子（物体の上の絵・模様）を除き、親を残す。"""
+        extraction = load_extraction()
+        book = syn_region(extraction, syn_mask(50, 50, 100, 100))
+        picture = syn_region(extraction, syn_mask(80, 80, 30, 30))
+        result = self.run_post([book, picture])
+        self.assertEqual(boxes_of(result), [(50, 50, 100, 100)])
+
+    def test_req_003_ac_003_9_c_removes_children_inside_an_object_not_touching_border(self):
+        """REQ-003 (AC-003-9 (c)): 縁に触れない親が子を2つ以上含むときも、子（部品・模様）を除き、親を残す。"""
+        extraction = load_extraction()
+        keyboard = syn_region(extraction, syn_mask(30, 50, 140, 80))
+        key1 = syn_region(extraction, syn_mask(40, 60, 20, 20))
+        key2 = syn_region(extraction, syn_mask(80, 60, 20, 20))
+        result = self.run_post([keyboard, key1, key2])
+        self.assertEqual(boxes_of(result), [(30, 50, 140, 80)])
+
+    def test_req_003_ac_003_9_c_removes_a_surface_touching_border_with_two_children(self):
+        """REQ-003 (AC-003-9 (c)): 縁に触れる親が子を2つ以上含むとき、親（机・マット）を除き、子を残す。"""
+        extraction = load_extraction()
+        mat = syn_region(extraction, syn_mask(0, 40, 140, 120))       # 左の縁に触れる。16800px = 42%
+        wallet = syn_region(extraction, syn_mask(30, 60, 40, 40))
+        eraser = syn_region(extraction, syn_mask(90, 100, 30, 30))
+        result = self.run_post([mat, wallet, eraser])
+        self.assertEqual(boxes_of(result), [(30, 60, 40, 40), (90, 100, 30, 30)])
+
+    def test_req_003_ac_003_9_d_merges_fragments_inside_one_yolo_object(self):
+        """REQ-003 (AC-003-9 (d)): YOLO の物体（信頼度 0.5 以上）の中に 8割以上入る領域が2つ以上あれば1つにまとめる。"""
+        extraction = load_extraction()
+        body = syn_region(extraction, syn_mask(50, 60, 60, 60))
+        handle = syn_region(extraction, syn_mask(114, 75, 20, 30))   # 4px のすき間
+        cup = (COCO_CUP, 0.8, syn_mask(48, 58, 90, 64))
+        result = self.run_post([body, handle], yolo=[cup])
+        self.assertEqual(len(result), 1)
+        merged = result[0]
+        self.assertEqual(merged.source, "fastsam")
+        self.assertAlmostEqual(merged.score, 0.8)
+        x, y, w, h = merged.bbox
+        self.assertEqual((x, y), (50, 60))
+        self.assertEqual((x + w, y + h), (134, 120))
+        self.assertGreaterEqual(len(merged.contour), 3)
+
+    def test_req_003_ac_003_9_d_does_not_merge_with_surface_classes_or_low_score(self):
+        """REQ-003 (AC-003-9 (d)): 面のクラス（dining table など）や信頼度 0.5 未満の検出では、まとめない。"""
+        extraction = load_extraction()
+        a = syn_region(extraction, syn_mask(50, 60, 40, 40))
+        b = syn_region(extraction, syn_mask(100, 60, 40, 40))
+        table = (COCO_DINING_TABLE, 0.9, syn_mask(45, 55, 100, 50))
+        weak_cup = (COCO_CUP, 0.3, syn_mask(45, 55, 100, 50))
+        for det in (table, weak_cup):
+            with self.subTest(class_id=det[0], score=det[1]):
+                result = self.run_post([a, b], yolo=[det])
+                self.assertEqual(boxes_of(result), [(50, 60, 40, 40), (100, 60, 40, 40)])
+
+    def test_req_003_ac_003_9_e_removes_regions_cut_at_the_image_edge(self):
+        """REQ-003 (AC-003-9 (e)): 縁に触れ、重心が外周 15% の帯の中にある領域（画面の端で切れた物）を除く。"""
+        extraction = load_extraction()
+        corner = syn_region(extraction, syn_mask(0, 0, 30, 40))       # 重心 (15, 20) = 帯の中
+        center = syn_region(extraction, syn_mask(70, 70, 50, 50))
+        result = self.run_post([corner, center])
+        self.assertEqual(boxes_of(result), [(70, 70, 50, 50)])
+
+    def test_req_003_ac_003_9_e_keeps_large_regions_touching_the_edge_with_central_centroid(self):
+        """REQ-003 (AC-003-9 (e)): 縁に触れても、重心が帯の外（画像の中央寄り）なら残す。"""
+        extraction = load_extraction()
+        long_object = syn_region(extraction, syn_mask(60, 0, 60, 150))  # 上の縁に触れる。重心 (90, 75)
+        result = self.run_post([long_object])
+        self.assertEqual(boxes_of(result), [(60, 0, 60, 150)])
+
+    def test_req_003_ac_003_9_f_keeps_at_most_max_candidates_largest_first(self):
+        """REQ-003 (AC-003-9 (f)): 面積の大きい順に並べ、8個を超える分を除く。"""
+        extraction = load_extraction()
+        regions = []
+        for i in range(10):  # 面積が少しずつ違う10個（すべて 0.5% 以上で、縁に触れない）
+            col, row = i % 5, i // 5
+            side = 15 + i
+            regions.append(syn_region(extraction, syn_mask(5 + col * 38, 30 + row * 80, side, side)))
+        result = self.run_post(regions)
+        self.assertEqual(len(result), 8)
+        areas = [int((c.mask > 0).sum()) for c in result]
+        self.assertEqual(areas, sorted(areas, reverse=True))
+        self.assertEqual(min(areas), 17 * 17)  # 一辺 15・16 の小さい2つが除かれる
+        self.assertNotIn(15 * 15, areas)
+        self.assertNotIn(16 * 16, areas)
+
+    def test_req_003_ac_003_9_returns_empty_when_nothing_remains(self):
+        """REQ-003 (AC-003-9): すべて除かれたら空の一覧を返す（AC-003-6 の戻しの判断に使う）。"""
+        extraction = load_extraction()
+        tiny = syn_region(extraction, syn_mask(20, 20, 5, 5))
+        self.assertEqual(self.run_post([tiny]), [])
+
+
+class TestFastSamExtractorFlow(unittest.TestCase):
+    """T-114: Extractor の FastSAM の経路と戻し（REQ-003 AC-003-5, AC-003-6 / DES-003 手順3・4、6章）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        extraction = load_extraction()
+        cls.params = make_fastsam_params(extraction)
+        cls.extractor = extraction.Extractor(MODEL_PATH, fastsam_model_path=FASTSAM_MODEL_PATH, fastsam_params=cls.params)
+
+    def patch(self, name, value):
+        from unittest import mock
+
+        patcher = mock.patch.object(self.extractor, name, return_value=value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_req_003_fastsam_model_file_exists_and_loads(self):
+        """REQ-003 (備考): models/FastSAM-s.onnx があり、cv2.dnn で読み込める。"""
+        import cv2
+
+        self.assertTrue(os.path.isfile(FASTSAM_MODEL_PATH), FASTSAM_MODEL_PATH)
+        self.assertFalse(cv2.dnn.readNetFromONNX(FASTSAM_MODEL_PATH).empty())
+
+    def test_req_003_missing_fastsam_model_raises_model_load_error(self):
+        """REQ-003 (6章, D-09): 存在しない FastSAM のモデルを渡すと ModelLoadError。"""
+        extraction = load_extraction()
+        missing = os.path.join(REPO_ROOT, "models", "no_such_fastsam.onnx")
+        with self.assertRaises(extraction.ModelLoadError):
+            extraction.Extractor(MODEL_PATH, fastsam_model_path=missing, fastsam_params=self.params)
+
+    def test_req_003_fastsam_path_without_params_raises_value_error(self):
+        """REQ-003 (DES-003): fastsam_model_path を渡して fastsam_params が None なら ValueError。"""
+        extraction = load_extraction()
+        with self.assertRaises(ValueError):
+            extraction.Extractor(MODEL_PATH, fastsam_model_path=FASTSAM_MODEL_PATH)
+
+    def test_req_003_ac_003_5_fastsam_candidates_are_returned_with_method_fastsam(self):
+        """REQ-003 (AC-003-5): 後処理の後に候補が残れば、それを method="fastsam" で返す。"""
+        extraction = load_extraction()
+        region = syn_region(extraction, syn_mask(70, 70, 50, 50))
+        self.patch("_fastsam_regions", [region])
+        self.patch("_yolo_masks", [])
+        result = self.extractor.extract_candidates(syn_image())
+        self.assertEqual(result.method, "fastsam")
+        self.assertEqual(boxes_of(result.candidates), [(70, 70, 50, 50)])
+        self.assertTrue(all(c.source == "fastsam" for c in result.candidates))
+
+    def test_req_003_ac_003_6_falls_back_to_yolo_when_nothing_remains(self):
+        """REQ-003 (AC-003-6): 後処理で候補が残らなければ、YOLO の候補（信頼度 0.5 以上）を method="yolo" で返す。"""
+        extraction = load_extraction()
+        yolo_candidate = extraction.Candidate(**make_candidate_fields(source="yolo", score=0.9))
+        self.patch("_fastsam_regions", [])
+        self.patch("_yolo_masks", [])
+        self.patch("_extract_yolo", [yolo_candidate])
+        result = self.extractor.extract_candidates(syn_image())
+        self.assertEqual(result.method, "yolo")
+        self.assertEqual(result.candidates, [yolo_candidate])
+
+    def test_req_003_ac_003_6_falls_back_to_classic_and_none(self):
+        """REQ-003 (AC-003-6, AC-003-3): YOLO もなければ従来手法（"classic"）、それもなければ "none"。"""
+        extraction = load_extraction()
+        classic = extraction.Candidate(**make_candidate_fields(source="classic", score=1.0))
+        self.patch("_fastsam_regions", [])
+        self.patch("_yolo_masks", [])
+        self.patch("_extract_yolo", [])
+        self.patch("_extract_classic", [classic])
+        self.assertEqual(self.extractor.extract_candidates(syn_image()).method, "classic")
+        self.patch("_extract_classic", [])
+        result = self.extractor.extract_candidates(syn_image())
+        self.assertEqual(result.method, "none")
+        self.assertEqual(result.candidates, [])
+
+    def test_req_003_without_fastsam_keeps_previous_behavior(self):
+        """REQ-003 (DES-003): fastsam_model_path を渡さなければ FastSAM を使わない（CR-003 より前の動作）。"""
+        extraction = load_extraction()
+        extractor = extraction.Extractor(MODEL_PATH)
+        result = extractor.extract_candidates(read_normalized(IN_NAMES[0]))
+        self.assertIn(result.method, ("yolo", "classic", "none"))
+        self.assertTrue(all(c.source in ("yolo", "classic") for c in result.candidates))
+
+
+def read_extra(name):
+    """data/test_images/extraction_extra/ の画像を読み、正規化して返す。"""
+    import cv2
+
+    image = cv2.imread(os.path.join(EXTRA_DIR, name))
+    if image is None:
+        raise FileNotFoundError(name)
+    return load_extraction().normalize_capture(image)
+
+
+def box_iou(a, b):
+    ax2, ay2, bx2, by2 = a[0] + a[2], a[1] + a[3], b[0] + b[2], b[1] + b[3]
+    iw = max(0, min(ax2, bx2) - max(a[0], b[0]))
+    ih = max(0, min(ay2, by2) - max(a[1], b[1]))
+    inter = iw * ih
+    return inter / (a[2] * a[3] + b[2] * b[3] - inter)
+
+
+class TestFastSamOnImages(unittest.TestCase):
+    """T-114: 実際の画像での FastSAM の経路（REQ-003 AC-003-1, AC-003-5, AC-003-10 / DES-003）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        extraction = load_extraction()
+        cls.extractor = extraction.Extractor(
+            MODEL_PATH, fastsam_model_path=FASTSAM_MODEL_PATH, fastsam_params=make_fastsam_params(extraction))
+        cls.results = {}
+
+    def extract(self, name):
+        if name not in self.results:
+            image = read_extra(name) if name.startswith("extra") else read_normalized(name)
+            self.results[name] = self.extractor.extract_candidates(image)
+        return self.results[name]
+
+    def test_req_003_ac_003_1_all_images_return_candidates_without_exception(self):
+        """REQ-003 (AC-003-1, AC-003-5): 元の20枚と追加の10枚で、例外なく候補の一覧が返り、各候補の輪郭は3点以上。"""
+        extraction = load_extraction()
+        for name in IN_NAMES + OUT_NAMES + EXTRA_NAMES:
+            with self.subTest(name=name):
+                image = read_extra(name) if name.startswith("extra") else read_normalized(name)
+                result = self.extract(name)
+                self.assertIsInstance(result, extraction.ExtractionResult)
+                self.assertIn(result.method, ("fastsam", "yolo", "classic", "none"))
+                self.assertLessEqual(len(result.candidates), 8)
+                for candidate in result.candidates:
+                    self.assertGreaterEqual(len(candidate.contour), 3)
+                    self.assertEqual(candidate.mask.shape, image.shape[:2])
+
+    def test_req_003_ac_003_10_extracts_80_percent_of_objects_on_desk_images(self):
+        """REQ-003 (AC-003-10): extraction_extra の物体16個のうち13個以上を、それぞれ1つの候補として抽出する（外接長方形の IoU 0.5 以上）。"""
+        import json
+
+        boxes = json.load(open(EXTRA_BOXES_PATH, encoding="utf-8"))
+        found, total, missed = 0, 0, []
+        for name in EXTRA_NAMES:
+            key = name.split(".")[0]
+            candidates = self.extract(name).candidates
+            used = set()
+            for target in boxes[key]:
+                total += 1
+                best = max(((box_iou(c.bbox, target), i) for i, c in enumerate(candidates) if i not in used), default=(0.0, None))
+                if best[0] >= 0.5:
+                    found += 1
+                    used.add(best[1])
+                else:
+                    missed.append((key, target))
+        self.assertEqual(total, 16)
+        self.assertGreaterEqual(found, 13, missed)
