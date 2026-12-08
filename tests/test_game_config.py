@@ -86,6 +86,44 @@ class TestExtractionConstants(unittest.TestCase):
         self.assertEqual(config.CAPTURE_LONG_SIDE, 1280)
 
 
+class TestFastSamConstants(unittest.TestCase):
+    """T-116: FastSAM-s の定数（REQ-003 備考・AC-003-9 / design.md 3.4、CR-003）。"""
+
+    def test_req_003_fastsam_model_path_points_to_fastsam_s_onnx(self):
+        """REQ-003 備考: FastSAM のモデルのパスは models/FastSAM-s.onnx（TBD-40）。"""
+        config = load_config()
+        self.assertEqual(
+            PurePath(config.FASTSAM_MODEL_PATH).parts[-2:],
+            ("models", "FastSAM-s.onnx"),
+        )
+
+    def test_req_003_fastsam_model_path_is_next_to_yolo_model(self):
+        """REQ-003 備考: FastSAM のモデルは YOLO のモデルと同じ models/ にある（同じ方法で絶対パスを作る）。"""
+        config = load_config()
+        self.assertEqual(PurePath(config.FASTSAM_MODEL_PATH).parent, PurePath(config.MODEL_PATH).parent)
+
+    def test_req_003_ac_003_9_fastsam_params_is_a_fastsam_params(self):
+        """REQ-003 AC-003-9: FASTSAM_PARAMS は M1 の FastSamParams（design.md 3.3）。"""
+        from src.vision.extraction import FastSamParams
+
+        config = load_config()
+        self.assertIsInstance(config.FASTSAM_PARAMS, FastSamParams)
+
+    def test_req_003_ac_003_9_fastsam_params_are_tbd_45_values(self):
+        """REQ-003 AC-003-9: FASTSAM_PARAMS は TBD-45 の値（design.md 3.4）。"""
+        config = load_config()
+        p = config.FASTSAM_PARAMS
+        self.assertAlmostEqual(p.conf, 0.4)
+        self.assertAlmostEqual(p.nms_iou, 0.7)
+        self.assertAlmostEqual(p.min_area_ratio, 0.005)
+        self.assertAlmostEqual(p.max_area_ratio, 0.5)
+        self.assertAlmostEqual(p.hand_inside_ratio, 0.6)
+        self.assertAlmostEqual(p.contain_ratio, 0.8)
+        self.assertAlmostEqual(p.edge_band, 0.15)
+        self.assertEqual(p.max_candidates, 8)
+        self.assertIsInstance(p.max_candidates, int)
+
+
 class TestShapeConstants(unittest.TestCase):
     def test_req_005_max_vertices_is_300(self):
         """REQ-005 AC-005-11: ゲーム内形状の頂点数の上限は 300。"""
