@@ -1,6 +1,6 @@
 # 追加タスクリスト（M1 vision・M2 shape）: 〈アプリ名〉
 
-- バージョン: v0.4
+- バージョン: v0.5
 - 対応: requirements.md v1.4 / design.md v0.8 / change_requests.md の CR-002・CR-003
 
 ## このファイルについて
@@ -107,7 +107,7 @@
   - 確認方法: 目視、計測（M-28）
   - ファイル: `data/test_images/extraction_camera/*`、`docs/specs/change_requests.md`（結果の追記のみ）
 
-- [ ] T-112 （テスト）FastSamParams と ExtractionResult・Candidate の値の追加
+- [x] T-112 （テスト）FastSamParams と ExtractionResult・Candidate の値の追加（PR #121）
   - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-112-test-fastsam-params
@@ -117,7 +117,7 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-113 （実装）FastSamParams と ExtractionResult・Candidate の値の追加
+- [x] T-113 （実装）FastSamParams と ExtractionResult・Candidate の値の追加（PR #122）
   - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-113-fastsam-params
@@ -127,7 +127,7 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-114 （テスト）FastSAM-s による抽出と後処理
+- [x] T-114 （テスト）FastSAM-s による抽出と後処理（PR #123）
   - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-114-test-fastsam-extract
@@ -137,7 +137,7 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-115 （実装）FastSAM-s による抽出と後処理
+- [x] T-115 （実装）FastSAM-s による抽出と後処理（PR #125）
   - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-115-fastsam-extract
@@ -147,7 +147,7 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-116 （テスト）config の FastSAM の定数
+- [x] T-116 （テスト）config の FastSAM の定数（PR #126。伊藤優希の了承を得て中嶋亮介が行った）
   - 担当者: 伊藤優希（config は M4 のため。了承を得て中嶋亮介が行ってもよい）
   - 担当モジュール: M4 game
   - ブランチ: T-116-test-fastsam-config
@@ -157,7 +157,7 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_game_config.py`
 
-- [ ] T-117 （実装）config の FastSAM の定数と main の組み立て
+- [x] T-117 （実装）config の FastSAM の定数と main の組み立て（PR #127。伊藤優希の了承を得て中嶋亮介が行った。手動テスト M-28（アプリを起動して撮影から選択画面まで進める）の結果は未記録）
   - 担当者: 伊藤優希（了承を得て中嶋亮介が行ってもよい）
   - 担当モジュール: M4 game、M5 ui（`main.py` の1行）
   - ブランチ: T-117-fastsam-config
@@ -191,3 +191,4 @@
 | v0.2 | 2026-12-08 | マージ済みの T-097（PR #111）・T-098（PR #112）を完了 [x] にした。対応する requirements.md・design.md のバージョンを CR-002 の反映後（v1.2・v0.7）に更新 |
 | v0.3 | 2026-12-08 | CR-003 の検証（T-104）を完了 [x] にした。A 案を採用しないため T-101〜T-103 を取り下げた。FastSAM-s を主軸にした B' 案のタスク T-109〜T-116 と手動テスト M-27 を追加した（ID は tasks_m3.md の T-108・M-26 の続き）。T-109 は正式採用の前、T-110 以降は正式採用と仕様への反映の後に行う |
 | v0.4 | 2026-12-08 | マージ済みの T-100（PR #116）を完了 [x] にした。CR-003 の承認と仕様への反映（requirements.md v1.4・design.md v0.8）に合わせ、T-111 を完了 [x] にした（口頭の報告）。CR-003 のタスクの ID が、ほかの文書で使われていた ID と重なっていたため付け直した（T-109〜T-116 → T-111〜T-118、M-27 → M-28）。T-109・M-27 は tasks.md（盤面の表示）、T-110 は tasks_m3.md（CR-004 の検証）で使われている。change_requests.md の CR-003 の中の参照も合わせて直した |
+| v0.5 | 2026-12-08 | マージ済みの T-112〜T-117（PR #121〜#123、#125〜#127）を完了 [x] にした。T-116・T-117 は伊藤優希の了承を得て中嶋亮介が行ったことと、T-117 の手動テスト M-28 の結果が未記録であることを書き添えた |
