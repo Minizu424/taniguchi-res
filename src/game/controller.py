@@ -4,14 +4,15 @@ T-062 で、画面の状態 GameState（design.md 5章）と、描画用のス�
 GameView（design.md 3.3）のデータ型を定義した。
 T-064 で、GameController の対戦の開始とカメラの失敗・再試行を、T-066 で撮影・確認・撮り直し・
 候補の作成を、T-068 で候補の選択・ターン開始時のスクロール・落下前の操作の中継を、T-070 で落下・
-静止・ターン交代を、T-072 で崩壊と勝敗を、T-074 で再対戦を実装した。
+静止・ターン交代を、T-072 で崩壊と勝敗を、T-074 で再対戦を実装した。T-092 で GameView に
+各オブジェクトを落としたプレイヤー（placed_players。CR-001、AC-001-6）を追加した。
 
 対応REQ: REQ-001〜REQ-009
 """
 
 import logging
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Callable
 
@@ -65,6 +66,9 @@ class GameView:
     time_warning: bool  # 残り5秒以下なら True（AC-006-27）
     winner: int | None  # 勝者（RESULT のときのみ）
     result_message: str | None  # 「オブジェクトが床に落ちたため崩壊しました」（AC-008-10）
+    # placed_pieces と同じ順の、各オブジェクトを落としたプレイヤー（1 または 2。AC-001-6）。
+    # 既存の呼び出しを変えずに済むよう、省略時は空のリストにする
+    placed_players: list[int] = field(default_factory=list)
 
 
 class GameController:
@@ -116,6 +120,7 @@ class GameController:
         self._held_shape: PieceShape | None = None
         self._aim: AimController | None = None
         self._placed_shapes: dict[int, PieceShape] = {}  # add_piece の ID → 形状
+        self._placed_players: dict[int, int] = {}  # add_piece の ID → 落としたプレイヤー（AC-001-6）
         self._winner: int | None = None
         self._result_message: str | None = None
 
@@ -144,6 +149,7 @@ class GameController:
         self._turn.start_match()
         self._world = self._world_factory()  # 新しいワールド（土台と床だけ）
         self._placed_shapes = {}
+        self._placed_players = {}
         self._view_top_y = 0.0  # design.md 3.2 の初期値
         self._discard_shot()
         self._aim = None
@@ -298,6 +304,7 @@ class GameController:
             self._world.resume()
         piece_id = self._world.add_piece(shape, pose)
         self._placed_shapes[piece_id] = shape
+        self._placed_players[piece_id] = self._turn.turn_player
         self._aim = None
         self._held_shape = None
         self._state = GameState.SIMULATING
@@ -327,6 +334,12 @@ class GameController:
         if self._world is None:
             return []
         return [(self._placed_shapes[piece_id], pose) for piece_id, pose in self._world.poses().items()]
+
+    def _placed_players_list(self) -> list[int]:
+        """_placed_pieces と同じ順の、各オブジェクトを落としたプレイヤー（AC-001-6）。"""
+        if self._world is None:
+            return []
+        return [self._placed_players[piece_id] for piece_id in self._world.poses()]
 
     def _held_piece_world(self) -> tuple[PieceShape, Pose] | None:
         """落下前のオブジェクトを、ワールド座標の Pose で返す（design.md 3.2）。"""
@@ -402,6 +415,7 @@ class GameController:
             view_top_y=self._view_top_y,
             held_piece=self._held_piece_world(),
             placed_pieces=self._placed_pieces(),
+            placed_players=self._placed_players_list(),
             remaining_seconds=self._aim.remaining_seconds() if aiming else None,
             time_warning=self._aim.time_warning() if aiming else False,
             winner=self._winner if self._state == GameState.RESULT else None,
