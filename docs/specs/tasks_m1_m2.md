@@ -1,6 +1,6 @@
 # 追加タスクリスト（M1 vision・M2 shape）: 〈アプリ名〉
 
-- バージョン: v0.2
+- バージョン: v0.3
 - 対応: requirements.md v1.2 / design.md v0.7 / change_requests.md の CR-002・CR-003
 
 ## このファイルについて
@@ -53,7 +53,7 @@
   - 確認方法: 目視
   - ファイル: `data/test_images/extraction_extra/*.jpg`
 
-- [ ] T-101 （テスト）YOLO と従来手法の併用
+- [ ] ~~T-101 （テスト）YOLO と従来手法の併用~~ **取り下げ**（2026-12-08。CR-003 で A 案を採用しないことにしたため）
   - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-101-test-merge-candidates
@@ -63,7 +63,7 @@
   - 確認方法: 自動テスト
   - ファイル: `tests/test_vision.py`
 
-- [ ] T-102 （実装）YOLO と従来手法の併用
+- [ ] ~~T-102 （実装）YOLO と従来手法の併用~~ **取り下げ**（同上）
   - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-102-merge-candidates
@@ -73,7 +73,7 @@
   - 確認方法: 自動テスト
   - ファイル: `src/vision/extraction.py`
 
-- [ ] T-103 （確認）併用の後の受け入れと処理時間
+- [ ] ~~T-103 （確認）併用の後の受け入れと処理時間~~ **取り下げ**（同上。受け入れと処理時間の確認は T-116 で行う）
   - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-103-recheck-extraction
@@ -83,7 +83,7 @@
   - 確認方法: 目視、計測、手動テスト（M-25）
   - ファイル: `docs/reviews/acceptance_review.md`
 
-- [ ] T-104 （検証）物体の種類によらない領域分割モデル（FastSAM-s など）
+- [x] T-104 （検証）物体の種類によらない領域分割モデル（FastSAM-s など）
   - 担当者: 中嶋亮介
   - 担当モジュール: M1 vision
   - ブランチ: T-104-spike-fastsam（検証用。main にはマージしない）
@@ -93,14 +93,100 @@
   - 確認方法: 目視、計測
   - ファイル: `docs/specs/change_requests.md`（結果の追記のみ）
 
+## CR-003: FastSAM-s を主軸にした物体抽出（B' 案）
+- タスク ID は tasks_m3.md の続き（T-109〜）、手動テスト項目の番号も tasks_m3.md の続き（M-27〜）とする。
+- **T-109 は正式採用の前に行う**。T-110 以降は、CR-003 の正式採用と requirements.md・design.md への反映（CR-003 の「変更案」）の後に始める。
+
+- [ ] T-109 （確認）実際のカメラの画像での B' 案の確認
+  - 担当者: 中嶋亮介
+  - 担当モジュール: M1 vision
+  - ブランチ: T-109-camera-images（画像と結果の記録。評価のスクリプトは T-104-spike-fastsam のものを使う）
+  - 対応: REQ-003（AC-003-1、変更案の AC-003-10）、NFR-001 / CR-003
+  - 前提: T-104
+  - 完了条件: 実際のカメラ（アプリの撮影画面）で、机の上・手が写る・複数の物体を並べる条件の画像を撮り、`data/test_images/extraction_camera/` に置く（枚数は TBD-46 の案として10枚以上。T-104 の値の調整には使っていない画像にする）。今の方式と B' 案を `spikes/fastsam/evaluate.py` で比べ、検出数・不要な候補の数・処理時間を CR-003 に追記する。AI 生成画像（extraction_extra）と結果が大きく違う場合は、後処理の値の見直しを CR-003 に追記してチームに諮る
+  - 確認方法: 目視、計測（M-27）
+  - ファイル: `data/test_images/extraction_camera/*`、`docs/specs/change_requests.md`（結果の追記のみ）
+
+- [ ] T-110 （テスト）FastSamParams と ExtractionResult・Candidate の値の追加
+  - 担当者: 中嶋亮介
+  - 担当モジュール: M1 vision
+  - ブランチ: T-110-test-fastsam-params
+  - 対応: REQ-003（AC-003-9）/ 3.3
+  - 前提: CR-003 の正式採用と仕様への反映
+  - 完了条件: `tests/test_vision.py` に、`FastSamParams` を項目の順で作れること・既定値がないこと（`SizeParams` と同じ）、`Candidate.source` と `ExtractionResult.method` に `"fastsam"` を使えることのテストを書き、失敗することを確認する
+  - 確認方法: 自動テスト
+  - ファイル: `tests/test_vision.py`
+
+- [ ] T-111 （実装）FastSamParams と ExtractionResult・Candidate の値の追加
+  - 担当者: 中嶋亮介
+  - 担当モジュール: M1 vision
+  - ブランチ: T-111-fastsam-params
+  - 対応: REQ-003（AC-003-9）/ 3.3
+  - 前提: T-110
+  - 完了条件: `src/vision/extraction.py` に `FastSamParams` を加え、型の注記に `"fastsam"` を加える。T-110 のテストと既存のテストがすべて通る
+  - 確認方法: 自動テスト
+  - ファイル: `src/vision/extraction.py`
+
+- [ ] T-112 （テスト）FastSAM-s による抽出と後処理
+  - 担当者: 中嶋亮介
+  - 担当モジュール: M1 vision
+  - ブランチ: T-112-test-fastsam-extract
+  - 対応: REQ-003（変更案の AC-003-5, AC-003-6, AC-003-9）/ DES-003
+  - 前提: T-111
+  - 完了条件: 次のテストを書き、失敗することを確認する。(1) `fastsam_model_path=None` なら今と同じ動き（既存のテストはそのまま） (2) 合成したマスクで、後処理の各規則（面積・手・包含関係・破片の統合・画面の端・上限）が設計どおりに働く (3) FastSAM の候補が0個のとき今の方式に戻る (4) FastSAM のモデルファイルを読めないと `ModelLoadError` (5) `data/test_images/extraction/` と `extraction_extra/` の画像で、例外なく候補の一覧が返る。FastSAM と YOLO の推論結果は偽物に差し替えて決められるようにする
+  - 確認方法: 自動テスト
+  - ファイル: `tests/test_vision.py`
+
+- [ ] T-113 （実装）FastSAM-s による抽出と後処理
+  - 担当者: 中嶋亮介
+  - 担当モジュール: M1 vision
+  - ブランチ: T-113-fastsam-extract
+  - 対応: REQ-003（AC-003-5, AC-003-6, AC-003-9）/ DES-003
+  - 前提: T-112
+  - 完了条件: `Extractor` に FastSAM-s の読み込み・推論・後処理と、今の方式への戻しを加える（`spikes/fastsam/pipeline.py` の試作を、仕様と設計に合わせて書き直す）。今の YOLO と従来手法の実装は削除しない。T-112 のテストと既存のテストがすべて通る
+  - 確認方法: 自動テスト
+  - ファイル: `src/vision/extraction.py`
+
+- [ ] T-114 （テスト）config の FastSAM の定数
+  - 担当者: 伊藤優希（config は M4 のため。了承を得て中嶋亮介が行ってもよい）
+  - 担当モジュール: M4 game
+  - ブランチ: T-114-test-fastsam-config
+  - 対応: REQ-003（備考、AC-003-9）/ 3.4
+  - 前提: T-111
+  - 完了条件: `tests/test_game_config.py` に、`FASTSAM_MODEL_PATH` が `models/FastSAM-s.onnx` を指すこと、`FASTSAM_PARAMS` が TBD-45 の値であることのテストを書き、失敗することを確認する
+  - 確認方法: 自動テスト
+  - ファイル: `tests/test_game_config.py`
+
+- [ ] T-115 （実装）config の FastSAM の定数と main の組み立て
+  - 担当者: 伊藤優希（了承を得て中嶋亮介が行ってもよい）
+  - 担当モジュール: M4 game、M5 ui（`main.py` の1行）
+  - ブランチ: T-115-fastsam-config
+  - 対応: REQ-003（備考、AC-003-9）/ 3.4、DES-017
+  - 前提: T-113, T-114
+  - 完了条件: `src/game/config.py` に `FASTSAM_MODEL_PATH`・`FASTSAM_PARAMS` を加え、`src/main.py` の `Extractor(...)` にこの2つを渡す。`models/FastSAM-s.onnx` を置く（変換は開発時のみ、リポジトリの外の仮想環境で `spikes/fastsam/export_fastsam.py` と同じ手順で行う）。テストがすべて通り、アプリを起動して撮影から選択画面まで進める
+  - 確認方法: 自動テスト、手動テスト（M-27）
+  - ファイル: `src/game/config.py`, `src/main.py`, `models/FastSAM-s.onnx`
+
+- [ ] T-116 （確認）受け入れと処理時間のやり直し
+  - 担当者: 中嶋亮介
+  - 担当モジュール: M1 vision
+  - ブランチ: T-116-recheck-extraction
+  - 対応: REQ-003（AC-003-2, AC-003-8, 変更案の AC-003-10）、NFR-001
+  - 前提: T-115
+  - 完了条件: テスト画像20枚で AC-003-2 の目視判定をやり直す（16枚以上で合格）。机の上の画像（`extraction_extra/`・`extraction_camera/`）で AC-003-10 を確かめる。処理時間を NFR-001-2 の PC で計測する（T-088 と同じ方法）。結果を docs/reviews/acceptance_review.md に記録する
+  - 確認方法: 目視、計測、手動テスト（M-27）
+  - ファイル: `docs/reviews/acceptance_review.md`
+
 ## 手動テスト項目
 | No | 対応 AC | 操作 | 期待結果 | Windows | macOS |
 |----|---------|------|----------|---------|-------|
 | M-24 | AC-005-4, AC-005-7, AC-004-5 | 同じ物体を近く（画面いっぱい）と遠く（画面の1/4程度）から撮り、選択画面とゲーム画面で見比べる。細長い物体も撮る | 近くから撮ったほうが大きい。どの物体も長さが土台の幅の約4割（180px）以下で、画面の中で大きすぎない | | |
 | M-25 | AC-003-1, AC-003-5, AC-003-6 | メガネケース・絵本を、実際に遊ぶ机の上で（手が写る場合も含めて）撮影する | 選択画面にその物体の候補が出る | | |
+| M-27 | AC-003-1, AC-003-5（変更案）, NFR-001-1 | 実際のカメラで、机の上に筆箱・財布・消しゴム・メガネケース・イヤホンケースを並べ、手が写る状態も含めて撮影する | 置いた物体がそれぞれ1つの候補として選択画面に出る。手・机・画面の端で切れた物が候補にほとんど出ない。撮影の確定から選択画面まで5秒以内 | | |
 
 ## 変更履歴
 | バージョン | 日付 | 変更内容 |
 |------------|------|----------|
 | v0.1 | 2026-12-08 | 初版。CR-002 の T-097〜T-099・M-24、CR-003 の T-100〜T-104・M-25 を追加 |
 | v0.2 | 2026-12-08 | マージ済みの T-097（PR #111）・T-098（PR #112）を完了 [x] にした。対応する requirements.md・design.md のバージョンを CR-002 の反映後（v1.2・v0.7）に更新 |
+| v0.3 | 2026-12-08 | CR-003 の検証（T-104）を完了 [x] にした。A 案を採用しないため T-101〜T-103 を取り下げた。FastSAM-s を主軸にした B' 案のタスク T-109〜T-116 と手動テスト M-27 を追加した（ID は tasks_m3.md の T-108・M-26 の続き）。T-109 は正式採用の前、T-110 以降は正式採用と仕様への反映の後に行う |

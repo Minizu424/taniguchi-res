@@ -14,7 +14,7 @@
 ## 技術的な制約
 - 言語: 〈例: Python 3.10 以上〉
 - 使ってよいライブラリ: 〈例: OpenCV, NumPy, PyQt5〉, pymunk（2D 物理演算。design.md D-01）
-- 開発時のみ使ってよいライブラリ: ultralytics, PyTorch（YOLO モデルを ONNX 形式に変換するためだけに使う。アプリの実行時には import しない。REQ-003 備考・TBD-23・TBD-40）
+- 開発時のみ使ってよいライブラリ: ultralytics, PyTorch（YOLO モデルを ONNX 形式に変換するため、および FastSAM の検証と ONNX 形式への変換のためだけに使う。リポジトリの外の独立した仮想環境に入れ、アプリの依存関係には加えない。アプリの実行時には import しない。REQ-003 備考・TBD-23・TBD-40・CR-003）
 - 上記以外のライブラリはインストール・import しない。必要だと考えた場合は理由を示して人間に確認する。
 - テストの実行コマンド: 〈例: python -m unittest discover -s tests -v〉
 - テスト画像は data/test_images/ に置く。
