@@ -15,6 +15,9 @@ T-096（CR-001）で、EffectTracker（DES-018）の演出を描くようにし�
 - safe: 「セーフ！」を、はずむように大きくしてから消す（AC-008-12）。
 - collapse: ゲーム画面を揺らし「崩壊！」を出す。この間は勝敗のパネルと「再対戦」ボタンを描かない（AC-008-13）。
 - confetti: 勝敗のパネルの後ろに、勝者の色の紙吹雪を降らせる（AC-009-7）。
+T-109 で、撮影・確認・選択の画面の右側に「今の盤面」（積まれたオブジェクト・土台・床の縮小表示）を出す
+ようにした。カメラの映像・撮影画像・サムネイル・ボタンは左側に寄せた（requirements.md・design.md には
+未記載。tasks.md T-109）。
 
 ゲーム画面では、ワールド座標（design.md 3.2）の土台・床・オブジェクトを
 screen_y = world_y − view_top_y で画面に置く。GameView の held_piece・placed_pieces の Pose は
@@ -108,10 +111,21 @@ RESULT_WINS_RECT = QRectF(290, 365, 700, 50)
 RESULT_BUTTON_Y = 445
 
 GAME_STATES = (GameState.SCROLLING, GameState.AIMING, GameState.SIMULATING, GameState.RESULT)
+BOARD_STATES = (GameState.CAMERA, GameState.REVIEW, GameState.SELECT)  # 「今の盤面」を出す画面（T-109）
 
 # 画面の配置（ゲーム画面座標。仮。requirements.md 4章の画面仕様が空欄のため）
 HEADER_RECT = QRectF(0, 0, config.SCREEN_W, 72)  # 40px の文字の帯が外周の枠の内側に入る高さ（AC-001-7）
-IMAGE_RECT = QRectF(200, 80, 880, 487)  # カメラの映像・撮影画像を縦横比を保って収める枠
+IMAGE_RECT = QRectF(24, 80, 784, 487)  # カメラの映像・撮影画像を縦横比を保って収める枠（T-109 で左に寄せた）
+# 「今の盤面」の枠（T-109）。撮影・確認・選択の画面の右側に出す
+BOARD_PANEL_RECT = QRectF(828, 80, 428, 487)
+BOARD_TITLE_H = 34  # 枠の上の「今の盤面」の帯
+BOARD_MARGIN_TOP = 40.0  # タワーのいちばん高い点（なければ土台の上面）の上に空ける余白（ワールド px）
+BOARD_MARGIN_BOTTOM = 20.0  # 床の上面の下に映す厚み（ワールド px）
+BOARD_MARGIN_SIDE = 60.0  # 土台・オブジェクトの左右の端の外に空ける余白（ワールド px）
+BOARD_PANEL_COLOR = QColor(40, 40, 50)
+BOARD_TITLE_COLOR = QColor(255, 255, 255)
+BOARD_OUTLINE_PX = 2.5  # 盤面の中のオブジェクトの縁の太さ（枠の上での px）
+LEFT_CENTER_X = IMAGE_RECT.center().x()  # 左側（映像・サムネイル・ボタン）の中央
 MESSAGE_RECT = QRectF(0, 574, config.SCREEN_W, 44)
 BUTTON_W, BUTTON_H = 220, 72
 BUTTON_Y = 632
@@ -140,14 +154,15 @@ def _button_at_center(label: str, action: str, center_x: float, y: float = BUTTO
 
 
 _CENTER_X = config.SCREEN_W / 2
+# 撮影・確認・選択の画面のボタンは、右側の盤面（T-109）に重ならないよう左側の中央にそろえる
 _BUTTONS = {
-    GameState.CAMERA: (_button_at_center("撮影", "shoot", _CENTER_X),),
+    GameState.CAMERA: (_button_at_center("撮影", "shoot", LEFT_CENTER_X),),
     GameState.REVIEW: (
-        _button_at_center("撮り直し", "retake", _CENTER_X - 160),
-        _button_at_center("確定", "confirm_shot", _CENTER_X + 160),
+        _button_at_center("撮り直し", "retake", LEFT_CENTER_X - 130),
+        _button_at_center("確定", "confirm_shot", LEFT_CENTER_X + 130),
     ),
     GameState.CAMERA_ERROR: (_button_at_center("再試行", "retry_camera", _CENTER_X, 420),),
-    GameState.SELECT: (_button_at_center("撮り直し", "retake", _CENTER_X),),
+    GameState.SELECT: (_button_at_center("撮り直し", "retake", LEFT_CENTER_X),),
     GameState.RESULT: (_button_at_center("再対戦", "rematch", _CENTER_X, RESULT_BUTTON_Y),),
 }
 
@@ -158,16 +173,56 @@ def buttons_for(view: GameView) -> tuple[Button, ...]:
 
 
 def thumbnail_cells(count: int) -> list[QRectF]:
-    """選択画面のサムネイルの枠（番号順）。1行に THUMBNAIL_COLUMNS 個ずつ、各行を中央にそろえて並べる。"""
+    """選択画面のサムネイルの枠（番号順）。1行に THUMBNAIL_COLUMNS 個ずつ、各行を左側（盤面の枠の左。
+    T-109）の中央にそろえて並べる。"""
     cells = []
     for index in range(count):
         row, column = divmod(index, THUMBNAIL_COLUMNS)
         in_row = min(THUMBNAIL_COLUMNS, count - row * THUMBNAIL_COLUMNS)
         row_w = in_row * THUMBNAIL_CELL + (in_row - 1) * THUMBNAIL_GAP
-        x = (config.SCREEN_W - row_w) / 2 + column * (THUMBNAIL_CELL + THUMBNAIL_GAP)
+        x = LEFT_CENTER_X - row_w / 2 + column * (THUMBNAIL_CELL + THUMBNAIL_GAP)
         y = THUMBNAIL_TOP + row * (THUMBNAIL_CELL + THUMBNAIL_GAP)
         cells.append(QRectF(x, y, THUMBNAIL_CELL, THUMBNAIL_CELL))
     return cells
+
+
+def board_world_rect(placed_pieces) -> QRectF:
+    """「今の盤面」の枠に映すワールド座標の範囲（T-109）。
+
+    横は、土台と積まれたオブジェクト（回転後の頂点）の左右の端の外に BOARD_MARGIN_SIDE を足した範囲。
+    縦は、いちばん高い点（なければ土台の上面。土台より低ければ土台の上面）の BOARD_MARGIN_TOP 上から、
+    床の上面の BOARD_MARGIN_BOTTOM 下まで。タワーの形が大きく見えるよう、画面の幅全体は映さない。
+    """
+    physics = config.PHYSICS_CONFIG
+    base_x, base_top, base_w, _ = physics.base_rect
+    left, right, top = float(base_x), float(base_x + base_w), float(base_top)
+    for shape, pose in placed_pieces:
+        if len(shape.vertices) == 0:
+            continue
+        theta = math.radians(pose.angle_deg)  # y が下向きの座標で、正の角度が右回り
+        xs, ys = shape.vertices[:, 0], shape.vertices[:, 1]
+        rotated_x = xs * math.cos(theta) - ys * math.sin(theta)
+        rotated_y = xs * math.sin(theta) + ys * math.cos(theta)
+        left = min(left, pose.x + float(rotated_x.min()))
+        right = max(right, pose.x + float(rotated_x.max()))
+        top = min(top, pose.y + float(rotated_y.min()))
+    left -= BOARD_MARGIN_SIDE
+    right += BOARD_MARGIN_SIDE
+    top -= BOARD_MARGIN_TOP
+    bottom = physics.floor_y + BOARD_MARGIN_BOTTOM
+    return QRectF(left, top, right - left, bottom - top)
+
+
+def board_transform(world_rect: QRectF, panel_rect: QRectF) -> tuple[float, tuple[float, float]]:
+    """world_rect を panel_rect に縦横同じ倍率で収める (倍率, (平行移動 x, y))（T-109）。
+
+    枠に収まる最大の倍率にし、左右は中央、上下は床が見えるよう枠の下端にそろえる。
+    ゲーム画面座標 = ワールド座標 × 倍率 + 平行移動。
+    """
+    scale = min(panel_rect.width() / world_rect.width(), panel_rect.height() / world_rect.height())
+    left = panel_rect.x() + (panel_rect.width() - world_rect.width() * scale) / 2
+    top = panel_rect.bottom() - world_rect.height() * scale
+    return scale, (left - world_rect.x() * scale, top - world_rect.y() * scale)
 
 
 def _thumbnail_buttons(view: GameView) -> list[Button]:
@@ -279,6 +334,8 @@ class Renderer:
             self._draw_error(painter, view.message)
         elif view.state == GameState.SELECT:
             self._draw_thumbnails(painter, view.thumbnails)
+        if view.state in BOARD_STATES:
+            self._draw_board(painter, view)
         elif view.state in GAME_STATES:
             self._draw_world(painter, view)
             # 「崩壊！」の間は勝敗を描かない（AC-008-13）
@@ -416,8 +473,46 @@ class Renderer:
         painter.drawText(RESULT_WINS_RECT, Qt.AlignCenter,
                          f"勝利数   プレイヤー1: {wins_1}   プレイヤー2: {wins_2}")
 
+    def _draw_board(self, painter: QPainter, view: GameView) -> None:
+        """右側の枠に、積まれたオブジェクト・土台・床を縮小して描く（T-109）。
+
+        オブジェクトの縁は落としたプレイヤーの色（AC-001-6 と同じ）。
+        """
+        panel = BOARD_PANEL_RECT
+        painter.save()
+        try:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(BOARD_PANEL_COLOR)
+            painter.drawRoundedRect(panel, 10, 10)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(BOARD_TITLE_COLOR)
+            painter.setFont(_font(22, bold=True))
+            painter.drawText(QRectF(panel.x(), panel.y(), panel.width(), BOARD_TITLE_H), Qt.AlignCenter, "今の盤面")
+            area = panel.adjusted(6, BOARD_TITLE_H, -6, -6)
+            painter.setClipRect(area, Qt.IntersectClip)
+            painter.fillRect(area, SKY_COLOR)
+            world = board_world_rect(view.placed_pieces)
+            scale, (ox, oy) = board_transform(world, area)
+            painter.translate(ox, oy)
+            painter.scale(scale, scale)
+            physics = config.PHYSICS_CONFIG
+            # 床は枠の左右いっぱいに描く（映す範囲より横に広い場合も切れないように）
+            painter.fillRect(QRectF(world.x() - area.width() / scale, physics.floor_y, world.width() + 2 * area.width() / scale,
+                                    world.bottom() - physics.floor_y + area.height() / scale), FLOOR_COLOR)
+            bx, by, bw, bh = physics.base_rect
+            painter.setPen(QPen(BASE_EDGE_COLOR, 2 / scale))
+            painter.setBrush(BASE_COLOR)
+            painter.drawRect(QRectF(bx, by, bw, bh))
+            painter.setBrush(Qt.NoBrush)
+            players = view.placed_players if len(view.placed_players) == len(view.placed_pieces) else []
+            for index, (shape, pose) in enumerate(view.placed_pieces):
+                self._draw_piece(painter, shape, pose, 0.0, players[index] if players else None,
+                                 outline_width=BOARD_OUTLINE_PX / scale)
+        finally:
+            painter.restore()
+
     def _draw_piece(self, painter: QPainter, shape: PieceShape, pose: Pose, view_top_y: float,
-                    player: int | None = None) -> None:
+                    player: int | None = None, outline_width: float = PIECE_OUTLINE_WIDTH) -> None:
         """切り抜き画像を、重心がワールド座標 (pose.x, pose.y) に来るよう置き、重心のまわりに回して描く（D-10）。
 
         player があれば、輪郭（vertices。重心が原点）をそのプレイヤーの色で縁取る（AC-001-6）。
@@ -431,7 +526,7 @@ class Renderer:
             painter.drawImage(QPointF(-cx, -cy), qimage)
             if player is not None and len(shape.vertices) >= 3:
                 outline = QPolygonF([QPointF(float(x), float(y)) for x, y in shape.vertices])
-                pen = QPen(player_color(player), PIECE_OUTLINE_WIDTH)
+                pen = QPen(player_color(player), outline_width)
                 pen.setJoinStyle(Qt.RoundJoin)
                 painter.setPen(pen)
                 painter.setBrush(Qt.NoBrush)
