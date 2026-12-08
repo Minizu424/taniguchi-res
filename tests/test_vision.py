@@ -119,6 +119,70 @@ class TestCandidate(unittest.TestCase):
         self.assertEqual(names, ["mask", "contour", "cutout", "bbox", "source", "score"])
 
 
+FASTSAM_PARAM_NAMES = [
+    "conf", "nms_iou", "min_area_ratio", "max_area_ratio",
+    "hand_inside_ratio", "contain_ratio", "edge_band", "max_candidates",
+]
+
+
+def make_fastsam_params(extraction, **overrides):
+    """design.md 3.4 の FASTSAM_PARAMS と同じ値の FastSamParams（TBD-45）。overrides で一部を変える。"""
+    values = {
+        "conf": 0.4, "nms_iou": 0.7, "min_area_ratio": 0.005, "max_area_ratio": 0.5,
+        "hand_inside_ratio": 0.6, "contain_ratio": 0.8, "edge_band": 0.15, "max_candidates": 8,
+    }
+    values.update(overrides)
+    return extraction.FastSamParams(**values)
+
+
+class TestFastSamTypes(unittest.TestCase):
+    """T-112: FastSamParams と、Candidate・ExtractionResult の "fastsam"（REQ-003 / design.md 3.3、CR-003）。"""
+
+    def test_req_003_ac_003_9_fastsam_params_is_a_dataclass_with_3_3_fields(self):
+        """REQ-003 (AC-003-9): FastSamParams は dataclass で、フィールドは 3.3 のとおり。"""
+        extraction = load_extraction()
+        self.assertTrue(dataclasses.is_dataclass(extraction.FastSamParams))
+        names = [f.name for f in dataclasses.fields(extraction.FastSamParams)]
+        self.assertEqual(names, FASTSAM_PARAM_NAMES)
+
+    def test_req_003_ac_003_9_fastsam_params_can_be_created_in_field_order(self):
+        """REQ-003 (AC-003-9): FastSamParams を 3.3 のフィールドの順で作れる。"""
+        extraction = load_extraction()
+        params = extraction.FastSamParams(0.4, 0.7, 0.005, 0.5, 0.6, 0.8, 0.15, 8)
+        self.assertEqual(
+            [getattr(params, name) for name in FASTSAM_PARAM_NAMES],
+            [0.4, 0.7, 0.005, 0.5, 0.6, 0.8, 0.15, 8],
+        )
+
+    def test_req_003_ac_003_9_fastsam_params_has_no_default_values(self):
+        """REQ-003 (AC-003-9): FastSamParams は既定値を持たない（値は M4 の config が持つ。3.3）。"""
+        extraction = load_extraction()
+        for field in dataclasses.fields(extraction.FastSamParams):
+            with self.subTest(field=field.name):
+                self.assertIs(field.default, dataclasses.MISSING)
+                self.assertIs(field.default_factory, dataclasses.MISSING)
+        with self.assertRaises(TypeError):
+            extraction.FastSamParams()
+
+    def test_req_003_ac_003_5_candidate_source_allows_fastsam(self):
+        """REQ-003 (AC-003-5): Candidate.source の型は "fastsam", "yolo", "classic" のいずれか（3.3）。"""
+        import typing
+
+        extraction = load_extraction()
+        hints = typing.get_type_hints(extraction.Candidate)
+        self.assertEqual(set(typing.get_args(hints["source"])), {"fastsam", "yolo", "classic"})
+        candidate = extraction.Candidate(**make_candidate_fields(source="fastsam", score=0.9))
+        self.assertEqual(candidate.source, "fastsam")
+
+    def test_req_003_ac_003_5_extraction_result_method_allows_fastsam(self):
+        """REQ-003 (AC-003-5, AC-003-6): ExtractionResult.method の型は "fastsam", "yolo", "classic", "none" のいずれか（3.3）。"""
+        import typing
+
+        extraction = load_extraction()
+        hints = typing.get_type_hints(extraction.ExtractionResult)
+        self.assertEqual(set(typing.get_args(hints["method"])), {"fastsam", "yolo", "classic", "none"})
+
+
 class TestExtractionResult(unittest.TestCase):
     """T-004: ExtractionResult のデータ型（REQ-003 / DES-003、design.md 3.3）。"""
 
