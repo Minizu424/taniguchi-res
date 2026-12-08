@@ -1,7 +1,7 @@
 # 設計書: 〈アプリ名〉
 
-- バージョン: v0.6
-- 対応する要求仕様書: docs/specs/requirements.md v1.1
+- バージョン: v0.7
+- 対応する要求仕様書: docs/specs/requirements.md v1.2
 
 > 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk を使う（採用は確定済み。9章 D-01）。
 
@@ -84,9 +84,9 @@ ExtractionResult（M1 が作る）
   method: Literal["yolo", "classic", "none"]
 
 SizeParams（M4 の config が持ち、M2 に渡す）
-  base_scale: float                     # 〈基準倍率〉（TBD-27。試遊で決定）
-  area_min: float; area_max: float      # px²
-  length_min: float; length_max: float  # px
+  base_scale: float                     # 基準倍率。config の値は 0.15（AC-005-4。TBD-27・CR-002 の暫定値）
+  area_min: float; area_max: float      # px²。config の値は 2500・20000（AC-005-6）
+  length_min: float; length_max: float  # px。config の値は 50・180（AC-005-7）
   max_vertices: int = 300
 
 PieceShape（M2 が作る）
@@ -131,7 +131,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 ```
 
 ### 3.4 定数（`src/game/config.py`）
-要求仕様書の暫定値・確定値はすべてここに置き、他のモジュールは引数として受け取る（直接ハードコードしない）。試遊で決める値（TBD-27・30・32）は仮の値を置き、コメントに「仮」と TBD 番号を書く。
+要求仕様書の暫定値・確定値はすべてここに置き、他のモジュールは引数として受け取る（直接ハードコードしない）。試遊で決める値（TBD-30・32）は仮の値を置き、コメントに「仮」と TBD 番号を書く。
 
 | 定数 | 値 | 根拠 |
 |------|----|------|
@@ -150,7 +150,8 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 | `MAX_VERTICES` | 300 | AC-005-11 |
 | `MODEL_PATH` | `models/yolov8n-seg.onnx` | REQ-003 備考 |
 | `CAPTURE_LONG_SIDE` | 1280 | 9章 D-05 |
-| `SizeParams`、`PhysicsConfig` の各値 | 3.3 のとおり | TBD-27（仮）、TBD-34〜36 |
+| `SIZE_PARAMS`（`SizeParams`） | `base_scale=0.15`、`area_min=2500`、`area_max=20000`、`length_min=50`、`length_max=180`、`max_vertices=300` | AC-005-4, AC-005-6, AC-005-7（暫定。TBD-27・CR-002） |
+| `PhysicsConfig` の各値 | 3.3 のとおり | TBD-34〜36 |
 
 ## 4. 公開インタフェース
 
@@ -468,3 +469,4 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 | v0.4 | 2026-12-06 | 3.3 の `PieceShape.centroid_in_cutout` と DES-007 の手順5に、切り抜き画像の左上を原点とした重心の位置（px）であることを明記。輪郭との重なりの誤差は 1px + 0.5×scale |
 | v0.5 | 2026-12-07 | M3 の実装に合わせて更新。2章の M3 のファイルに `src/physics/layout.py`、依存してよいものに Python 標準ライブラリ（json, math, numbers など）を追加。DES-010 に、JSON の頂点から作る `PieceShape` のほかの項目（area・length は M3 で計算、scale = 1.0、cutout は空の画像 (1, 1, 4)、centroid_in_cutout = (0.0, 0.0)）を追記。D-01（pymunk）の採用が確定したことを反映し、冒頭の前提と2章の「要確認」も合わせて直した。DES-010 の例外にファイルが存在しない場合の `FileNotFoundError` を追記。DES-009 に `Pose`・`PhysicsConfig` を `src/physics/world.py` で定義することを追記 |
 | v0.6 | 2026-12-08 | CR-001 を反映（requirements.md v1.1 に対応）。3.3 の `GameView` に `placed_players` を追加し、DES-014 に追記。DES-018 `EffectTracker`（`src/ui/effects.py`）を追加し、DES-016 の描画にプレイヤーの色・ターンプレイヤーの表示・外周の枠・オブジェクトの縁・残り時間の拡大縮小を追記。2章の M5 のファイルと責務、7章の M5 の単体テスト、8章の対応表を更新 |
+| v0.7 | 2026-12-08 | CR-002 を反映（requirements.md v1.2 に対応）。3.3 の `SizeParams` の注記を〈基準倍率〉から config の値（0.15・2500〜20000px²・50〜180px）に変え、3.4 に `SIZE_PARAMS` の行を分けて値を書いた。3.4 の冒頭の「試遊で決める値」から TBD-27 を除いた |
