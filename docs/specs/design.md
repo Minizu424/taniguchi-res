@@ -1,7 +1,7 @@
 # 設計書: 〈アプリ名〉
 
-- バージョン: v0.7
-- 対応する要求仕様書: docs/specs/requirements.md v1.2
+- バージョン: v0.8
+- 対応する要求仕様書: docs/specs/requirements.md v1.4
 
 > 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk を使う（採用は確定済み。9章 D-01）。
 
@@ -41,7 +41,7 @@
 ## 2. モジュールと責務
 | モジュール（ファイル） | 責務 | 担当者 | 依存してよいもの |
 |------------------------|------|--------|------------------|
-| M1 vision（`src/vision/camera.py`, `src/vision/extraction.py`） | PC 内蔵カメラの起動・映像取得・再試行。撮影画像からの物体領域の抽出（YOLO を優先し、検出がなければ従来手法）。切り抜き画像の作成 | | OpenCV（cv2, cv2.dnn）、NumPy、`models/yolov8n-seg.onnx` |
+| M1 vision（`src/vision/camera.py`, `src/vision/extraction.py`） | PC 内蔵カメラの起動・映像取得・再試行。撮影画像からの物体領域の抽出（FastSAM-s を主軸にし、YOLO と従来手法は補助と戻しに使う。CR-003）。切り抜き画像の作成 | | OpenCV（cv2, cv2.dnn）、NumPy、`models/yolov8n-seg.onnx`、`models/FastSAM-s.onnx` |
 | M2 shape（`src/shape/piece_shape.py`） | 輪郭からゲーム内形状（頂点列）を作る。頂点数の上限（300）への間引き、基準倍率による拡大・縮小、面積・長さの制限。選択画面用のサムネイル作成 | | NumPy、OpenCV（cv2.resize などの画像操作のみ） |
 | M3 physics（`src/physics/world.py`, `src/physics/layout.py`） | 重力・衝突の2D物理演算。凹形状の衝突（凸多角形への分解）、物理演算の停止・再開、床との接触（崩壊）の判定、静止の判定、タワーの最上部の高さ | 本田 | pymunk（D-01）、NumPy、M2 の `PieceShape`（データ型のみ）、Python 標準ライブラリ（json, math, numbers など） |
 | M4 game（`src/game/controller.py`, `src/game/turn.py`, `src/game/aim.py`, `src/game/scroll.py`, `src/game/config.py`） | 画面の状態遷移、先攻の決定・ターン交代・勝利数、落下前の位置・角度の操作と制限時間、表示範囲のスクロール。定数（暫定値・試遊で決める値）の一元管理 | | M1・M2・M3 の公開インタフェース、Python 標準ライブラリ（random, math, dataclasses, enum）。**PyQt5 には依存しない** |
@@ -76,12 +76,21 @@ Candidate（M1 が作る）
   contour: ndarray (N, 2) float64       # 画像座標。輪郭の点列（閉じた多角形、始点を末尾に重複させない）
   cutout: ndarray (h, w, 4) uint8       # 切り抜き画像（BGRA）
   bbox: tuple[int, int, int, int]       # (x, y, w, h) 画像座標
-  source: Literal["yolo", "classic"]    # どちらの方法で得たか
-  score: float                          # YOLO の信頼度。classic の場合は 1.0
+  source: Literal["fastsam", "yolo", "classic"]  # どの方法で得たか（破片をまとめた候補も "fastsam"）
+  score: float                          # FastSAM・YOLO の信頼度（まとめた候補は、まとめるのに使った YOLO の検出の信頼度）。classic の場合は 1.0
 
 ExtractionResult（M1 が作る）
   candidates: list[Candidate]           # 0 個以上
-  method: Literal["yolo", "classic", "none"]
+  method: Literal["fastsam", "yolo", "classic", "none"]   # "yolo"・"classic" は FastSAM の候補が残らず戻したとき（AC-003-6）
+
+FastSamParams（M1 が定義し、M4 の config が持ち、M1 に渡す。既定値は持たない。AC-003-9。値は TBD-45）
+  conf: float                           # FastSAM の信頼度の下限（0.4）
+  nms_iou: float                        # 重複した領域を除く NMS の IoU の閾値（0.7。仕様に定めがないため実装で決めた値）
+  min_area_ratio: float; max_area_ratio: float   # 面積の下限・上限（撮影画像に対する比。0.005・0.5。(a)）
+  hand_inside_ratio: float              # 人のマスクの中に入る割合（0.6。(b)）
+  contain_ratio: float                  # 包含・破片の統合の割合（0.8。(c)(d)）
+  edge_band: float                      # 画面の端の帯の幅（撮影画像の幅・高さに対する比。0.15。(e)）
+  max_candidates: int                   # 候補の最大数（8。(f)）
 
 SizeParams（M4 の config が持ち、M2 に渡す）
   base_scale: float                     # 基準倍率。config の値は 0.15（AC-005-4。TBD-27・CR-002 の暫定値）
@@ -149,6 +158,8 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 | `CLASSIC_MIN_AREA_RATIO` | 0.01 | AC-003-6（暫定） |
 | `MAX_VERTICES` | 300 | AC-005-11 |
 | `MODEL_PATH` | `models/yolov8n-seg.onnx` | REQ-003 備考 |
+| `FASTSAM_MODEL_PATH` | `models/FastSAM-s.onnx` | REQ-003 備考、TBD-40 |
+| `FASTSAM_PARAMS`（`FastSamParams`） | `conf=0.4`、`nms_iou=0.7`、`min_area_ratio=0.005`、`max_area_ratio=0.5`、`hand_inside_ratio=0.6`、`contain_ratio=0.8`、`edge_band=0.15`、`max_candidates=8` | AC-003-9（暫定。TBD-45） |
 | `CAPTURE_LONG_SIDE` | 1280 | 9章 D-05 |
 | `SIZE_PARAMS`（`SizeParams`） | `base_scale=0.15`、`area_min=2500`、`area_max=20000`、`length_min=50`、`length_max=180`、`max_vertices=300` | AC-005-4, AC-005-6, AC-005-7（暫定。TBD-27・CR-002） |
 | `PhysicsConfig` の各値 | 3.3 のとおり | TBD-34〜36 |
@@ -181,16 +192,22 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 
 ### DES-003: `Extractor`（`src/vision/extraction.py`）
 - シグネチャ:
-  - `Extractor(model_path: str, score_min: float = 0.5, min_area_ratio: float = 0.01)`
+  - `Extractor(model_path: str, score_min: float = 0.5, min_area_ratio: float = 0.01, fastsam_model_path: str | None = None, fastsam_params: FastSamParams | None = None)`
   - `extract_candidates(image: ndarray) -> ExtractionResult`
-- 入力 / 出力: 正規化済みの撮影画像（BGR）を受け取り、候補の一覧を返す。処理の順序は次のとおり。
-  1. YOLOv8n-seg（ONNX、`cv2.dnn`）で検出し、信頼度 `score_min` 以上の候補が1つ以上あれば、それだけを返す（`method="yolo"`。AC-003-5）。
-  2. 1つもなければ、従来手法（画像の外周から背景色を推定し、色の差で2値化し、輪郭を抽出する）を行い、面積が画像の `min_area_ratio` 以上の領域を返す（`method="classic"`。AC-003-6）。
+- 入力 / 出力: 正規化済みの撮影画像（BGR）を受け取り、候補の一覧を返す。
+- `fastsam_model_path` を渡したとき（アプリの動作。CR-003）の処理の順序は次のとおり。
+  1. FastSAM-s（ONNX、`cv2.dnn`）で領域を出す。出力は YOLOv8-seg と同じ形（`output0` が箱4＋クラス1＋マスク係数32、`output1` がマスクのプロトタイプ）で、マスクの復元は YOLO と同じ処理を使う。信頼度 `conf` 以上、NMS の IoU `nms_iou`。
+  2. AC-003-9 の後処理 (a)〜(f) を順に適用する。(b) と (d) には、同じ撮影画像の YOLOv8n-seg の検出（信頼度 `score_min` 以上）を使う。(d) で使わない「面のクラス」は COCO の person・chair・couch・bed・dining table・tv・laptop とする（`extraction.py` の定数）。(d) でまとめた領域は、穴やすき間を埋めて外側の輪郭1本にする。「縁に触れる」は、マスクが撮影画像の縁から 2px 以内にあることとする。
+  3. 候補が1つ以上残れば、それを返す（`method="fastsam"`。AC-003-5）。
+  4. 1つも残らなければ、下の「`fastsam_model_path` が `None` のとき」と同じ処理の結果を返す（AC-003-6）。
+- `fastsam_model_path` が `None` のとき（CR-003 より前の動作。既存のテストで使う）:
+  1. YOLOv8n-seg（ONNX、`cv2.dnn`）で検出し、信頼度 `score_min` 以上の候補が1つ以上あれば、それだけを返す（`method="yolo"`）。
+  2. 1つもなければ、従来手法（画像の外周から背景色を推定し、色の差で2値化し、輪郭を抽出する）を行い、面積が画像の `min_area_ratio` 以上の領域を返す（`method="classic"`）。
   3. どちらでも0個なら、空の一覧（`method="none"`）を返す（AC-003-3 の判断は M4 が行う）。
 - 事前条件 / 事後条件: コンストラクタでモデルを読み込む（アプリの起動時に1回。NFR-001-2 の最初のターンの待ち時間を抑えるため）。各 `Candidate` の `contour` は外側の輪郭1本だけを持ち、点数は3以上。
-- 例外: モデルファイルが読めない場合、コンストラクタが `ModelLoadError` を送出する（6章）。
-- 担当者:
-- 対応REQ: REQ-003（AC-003-1〜AC-003-6）、NFR-001
+- 例外: モデルファイル（YOLO・FastSAM のどちらでも）が読めない場合、コンストラクタが `ModelLoadError` を送出する（6章）。`fastsam_model_path` を渡して `fastsam_params` が `None` の場合は `ValueError`。
+- 担当者: 中嶋亮介
+- 対応REQ: REQ-003（AC-003-1〜AC-003-6、AC-003-9、AC-003-10）、NFR-001
 
 ### DES-004: `make_cutout(image: ndarray, mask: ndarray) -> tuple[ndarray, tuple[int, int, int, int]]`（`src/vision/extraction.py`）
 - 入力 / 出力: 撮影画像（BGR）とマスクから、物体の外接長方形で切り出した BGRA 画像（背景のアルファ 0）と bbox を返す。`Extractor` の内部でも使うが、テストのために公開する。
@@ -380,7 +397,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの色（プレイヤー1 = 赤、プレイヤー2 = 青。`src/ui/renderer.py` の定数）、ヘッダーのターンプレイヤー表示（色の帯、文字の高さ 40px 以上）と外周の色枠（AC-001-7）、オブジェクトの縁（`held_piece` はターンプレイヤー、`placed_pieces[i]` は `placed_players[i]` の色。AC-001-6）、残り5秒以下の数字の拡大・縮小（AC-006-29）。
 
 ### DES-017: `main()`（`src/main.py`）
-- 入力 / 出力: `Camera`・`Extractor`・`PhysicsWorld`・`GameController`・`MainWindow` を組み立て、アプリを起動する。
+- 入力 / 出力: `Camera`・`Extractor`・`PhysicsWorld`・`GameController`・`MainWindow` を組み立て、アプリを起動する。`Extractor` には config の `MODEL_PATH`・`YOLO_SCORE_MIN`・`CLASSIC_MIN_AREA_RATIO` に加え、`FASTSAM_MODEL_PATH`・`FASTSAM_PARAMS` を渡す（CR-003）。
 - 事前条件 / 事後条件: `Extractor` のモデル読み込みはウィンドウ表示前に行う。
 - 例外: `ModelLoadError` は6章のとおりメッセージを表示して終了する。
 - 担当者:
@@ -410,7 +427,7 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 ## 6. エラー処理の方針
 - **カメラ**: `Camera.open()` / `read()` は例外を出さず、失敗を戻り値で返す。M4 は失敗したら CAMERA_ERROR に移り、メッセージと「再試行」ボタンを表示する。再試行の前後で対戦の状態を変えない（AC-002-4, AC-002-7, AC-002-8）。
 - **物体が見つからない**: 例外ではなく、`ExtractionResult.method == "none"` で表す。M4 がメッセージを表示して CAMERA に戻る（AC-003-3）。
-- **モデルファイルの読み込み失敗**: `Extractor` のコンストラクタが `ModelLoadError` を送出する。`main()` はエラーメッセージ（モデルファイルの場所を含む）を表示してアプリを終了する。要求仕様書に定めがないため、9章 D-09 に記録し、人間に確認する。
+- **モデルファイルの読み込み失敗**: `Extractor` のコンストラクタが `ModelLoadError` を送出する（YOLO と FastSAM のどちらのモデルでも同じ）。`main()` はエラーメッセージ（モデルファイルの場所を含む）を表示してアプリを終了する。要求仕様書に定めがないため、9章 D-09 に記録し、人間に確認する。
 - **抽出処理中の予期しない例外**（OpenCV の内部エラーなど）: M4 が捕まえ、「物体が見つからない」と同じ扱いにして撮り直しを促す。対戦の状態は変えない。
 - **入力の範囲外の値**: 公開関数は `ValueError` を送出する（呼び出し側のバグとして扱う）。UI の操作による範囲外の位置は、例外にせず範囲内に制限する（AC-006-8）。
 - 例外は握りつぶさず、捕まえた場所で必ずログ（標準ライブラリの `logging`）に出す。
@@ -419,7 +436,7 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 - **実行方法**: `python -m unittest discover -s tests -v`（AGENTS.md の例。正式には人間が記入する）。
 - **命名**: テスト関数名と docstring に REQ / NFR の ID を含める（例: `test_req_005_decimate_keeps_order_when_over_300`）。テストファイルはモジュールごとに `tests/test_vision.py`、`tests/test_shape.py`、`tests/test_physics.py`、`tests/test_game_*.py`、`tests/test_ui_coords.py` とする。
 - **単体テストの範囲**:
-  - M1: `normalize_capture`、`make_cutout`、従来手法の抽出（単色の背景に図形を描いた合成画像で、候補の数と面積を確認）。YOLO は `data/test_images/extraction/` の画像で、例外なく候補の一覧が返ることを確認する（品質は目視判定で確認）。
+  - M1: `normalize_capture`、`make_cutout`、従来手法の抽出（単色の背景に図形を描いた合成画像で、候補の数と面積を確認）。YOLO は `data/test_images/extraction/` の画像で、例外なく候補の一覧が返ることを確認する（品質は目視判定で確認）。FastSAM（CR-003）は、AC-003-9 の後処理の各規則を合成したマスクで確かめ（FastSAM と YOLO の推論結果は偽物に差し替える）、`data/test_images/extraction/`・`extraction_extra/` の画像で例外なく候補の一覧が返ることを確認する。AC-003-10 は `extraction_extra/` の画像と目視で決めた外接長方形で確かめる。
   - M2: 頂点の間引き（300以下はそのまま、300超は ⌊k×N/300⌋）、面積・長さの制限と優先順位、縦横比が保たれること、サムネイルの大きさの比。正解は手計算できる正方形・長方形・L字形で作る。
   - M3: 重力で落ちること、床との接触、静止の判定（継続時間のリセットを含む）、`freeze` 中に動かないこと、`resume` で速度が0になること、凹形状の衝突。NFR-003 は `tests/data/layouts/` の5種類の配置で、10秒（シミュレーション時間）以内に静止することを確認する。
   - M4: 偽物の `Camera`・`Extractor`・`PhysicsWorld` を注入し、`tick(dt)` に固定の値を渡して状態遷移・制限時間・スクロール・ターン交代・勝利数を確認する。乱数は `random.Random(固定値)` を渡す（ただし先攻の割合の統計は検証しない。AC-001-4）。
@@ -432,7 +449,7 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 |-----------|-----|------|
 | REQ-001 2人交互のターン制対戦 | DES-011, DES-014, DES-016, DES-018 | 先攻の決定・交代は DES-011、流れは DES-014、表示は DES-016、演出は DES-018 |
 | REQ-002 カメラによる物体の撮影 | DES-001, DES-002, DES-014, DES-016 | 再試行と状態の保持は DES-014 |
-| REQ-003 背景除去と物体の輪郭抽出 | DES-002, DES-003, DES-004, DES-017 | YOLO を優先し、検出がなければ従来手法 |
+| REQ-003 背景除去と物体の輪郭抽出 | DES-002, DES-003, DES-004, DES-017 | FastSAM-s を主軸にし、YOLO と従来手法は補助と戻し（CR-003、D-13） |
 | REQ-004 複数物体からの選択 | DES-004, DES-008, DES-014, DES-016 | サムネイルの縮尺は DES-008 |
 | REQ-005 輪郭に基づくゲーム内オブジェクトの生成 | DES-005, DES-006, DES-007, DES-002 | 基準倍率の前提として撮影画像を正規化（DES-002） |
 | REQ-006 落下前の位置・角度の調整と落下 | DES-012, DES-013, DES-014, DES-015, DES-016 | 操作は DES-012、スクロールは DES-013、座標換算は DES-015 |
@@ -455,10 +472,11 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 | D-06 時間の扱い | すべての時間処理（制限時間・スクロール・静止判定・連続回転）を `tick(dt)` / `update(dt)` に渡す経過時間で進める | 各所で現在時刻を取得する | テストで時間を自由に進められ、結果が再現できる |
 | D-07 床の長さ | 物理演算上の床は画面の左右の外側まで延ばし、表示は画面の幅全体とする | 床を画面の幅（0〜1280）だけにする | 画面の外へ飛んだ物体が床に触れずに落ち続けると、崩壊も静止も判定できず対戦が止まるため。AC-008-5（画面の幅全体にわたる床）も満たす |
 | D-08 落下前のオブジェクトの初期位置と回転時の制限 | 初期位置は重心 x = 640（画面中央）・角度 0。回転で画面の端からはみ出す場合も、移動と同じく端に接する位置へ戻す | 前のターンの位置を引き継ぐ / 回転では制限しない | 要求仕様書に初期位置の定めがないため、最も単純な案とした。AC-006-8 の「画面内に収める」を回転時にも一貫させる |
-| D-09 モデルの読み込み失敗 | エラーメッセージを表示してアプリを終了する | 従来手法だけで続ける | 従来手法だけで続けると AC-003-5 と異なる動作になるため。要求仕様書に定めがないので人間に確認する |
+| D-09 モデルの読み込み失敗 | エラーメッセージを表示してアプリを終了する（YOLO・FastSAM のどちらのモデルでも） | 従来手法だけで続ける | 従来手法だけで続けると AC-003-5 と異なる動作になるため。要求仕様書に定めがないので人間に確認する |
 | D-10 ゲーム内オブジェクトの描画 | 切り抜き画像（BGRA）を形状と同じ倍率で描く | 単色の多角形で描く | 撮影した物がそのままゲームに出ること（US-02, US-05）が伝わるため。輪郭と切り抜き画像は同じマスクから作るので形は一致する |
 | D-11 物理演算の時間刻み | 固定時間刻み 1/120 秒で、`step(dt)` の中で必要な回数だけ進める | 描画のフレーム時間をそのまま使う | フレームレートが下がっても物理の挙動（すり抜け・静止判定）が変わらないため |
 | D-12 「重心」の定義 | 本書の「重心」は、多角形の面としての重心（面積で重み付けした重心）とする。`PieceShape.vertices` の原点、`Pose` の (x, y)、回転の中心（AC-006-2）、落下開始の高さ（AC-006-7）はすべてこの重心を指す | 頂点の座標の平均 | 物理演算（M3）が回転の中心・位置に使う重心と一致させるため。頂点の平均は、輪郭の点が辺の上で偏って並ぶと実際の形の中心からずれる |
+| D-13 物体抽出の主軸（CR-003） | FastSAM-s を主軸にし、AC-003-9 の後処理で不要な候補を除く。YOLO は手の除去と破片の統合の補助と戻しに、従来手法は戻しに使う。`fastsam_model_path=None` では CR-003 より前の動作のまま | YOLO を優先し、なければ従来手法（これまで）／ YOLO と従来手法を常に併用（A 案）／ FastSAM-s のみ（B 案） | T-104 の検証（元の20枚＋追加10枚、物体36個）で、検出はこれまで 28・A 案 31・B 案 34 に対し 36、不要な候補はそれぞれ 10・36・38 に対し 1 だった。今のマスクの復元処理をそのまま使え、実行時に新しいライブラリが要らない。YOLO と従来手法の実装とテストを残せる |
 
 ## 10. 変更履歴
 | バージョン | 日付 | 変更内容 |
@@ -470,3 +488,4 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 | v0.5 | 2026-12-07 | M3 の実装に合わせて更新。2章の M3 のファイルに `src/physics/layout.py`、依存してよいものに Python 標準ライブラリ（json, math, numbers など）を追加。DES-010 に、JSON の頂点から作る `PieceShape` のほかの項目（area・length は M3 で計算、scale = 1.0、cutout は空の画像 (1, 1, 4)、centroid_in_cutout = (0.0, 0.0)）を追記。D-01（pymunk）の採用が確定したことを反映し、冒頭の前提と2章の「要確認」も合わせて直した。DES-010 の例外にファイルが存在しない場合の `FileNotFoundError` を追記。DES-009 に `Pose`・`PhysicsConfig` を `src/physics/world.py` で定義することを追記 |
 | v0.6 | 2026-12-08 | CR-001 を反映（requirements.md v1.1 に対応）。3.3 の `GameView` に `placed_players` を追加し、DES-014 に追記。DES-018 `EffectTracker`（`src/ui/effects.py`）を追加し、DES-016 の描画にプレイヤーの色・ターンプレイヤーの表示・外周の枠・オブジェクトの縁・残り時間の拡大縮小を追記。2章の M5 のファイルと責務、7章の M5 の単体テスト、8章の対応表を更新 |
 | v0.7 | 2026-12-08 | CR-002 を反映（requirements.md v1.2 に対応）。3.3 の `SizeParams` の注記を〈基準倍率〉から config の値（0.15・2500〜20000px²・50〜180px）に変え、3.4 に `SIZE_PARAMS` の行を分けて値を書いた。3.4 の冒頭の「試遊で決める値」から TBD-27 を除いた |
+| v0.8 | 2026-12-08 | CR-003 を反映（requirements.md v1.4 に対応）。2章の M1 の責務と依存に FastSAM-s を追加。3.3 の `Candidate.source`・`ExtractionResult.method` に `"fastsam"` を追加し、`FastSamParams` を追加。3.4 に `FASTSAM_MODEL_PATH`・`FASTSAM_PARAMS` を追加。DES-003 を FastSAM-s を主軸にした手順に書き換え（`fastsam_model_path=None` ではこれまでの動作）、担当者を記入。DES-017・6章・7章・8章・D-09 を更新し、D-13 を追加 |
