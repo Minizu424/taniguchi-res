@@ -1,6 +1,7 @@
 """撮影・確認・選択の画面に出す「今の盤面」の範囲と倍率のテスト。T-109。
 
-renderer.board_world_rect(placed_pieces) は、盤面の枠に映すワールド座標の範囲を返す。
+renderer.board_world_rect(placed_pieces) は、盤面の枠に映すワールド座標の範囲（土台と積まれたオブジェクトを
+囲む範囲に余白を足したもの）を返す。
 renderer.board_transform(world_rect, panel_rect) は、その範囲を枠に収める倍率と平行移動を返す。
 （requirements.md・design.md には未記載。tasks.md T-109 で追加したタスク）
 """
@@ -38,10 +39,12 @@ class TestBoardWorldRect(unittest.TestCase):
     """T-109: 盤面の枠に映すワールドの範囲。"""
 
     def test_req_002_empty_board_shows_base_and_floor(self):
-        """REQ-002（T-109）: オブジェクトがなければ、画面の幅全体と、土台の上面の少し上から床までを映す。"""
+        """REQ-002（T-109）: オブジェクトがなければ、土台の左右に余白を足した幅と、土台の上面の少し上から床までを映す。"""
         renderer = load_renderer()
         x, y, w, h = rect_values(renderer.board_world_rect([]))
-        self.assertEqual((x, w), (0.0, float(config.SCREEN_W)))
+        side = renderer.BOARD_MARGIN_SIDE
+        self.assertAlmostEqual(x, BASE_X - side)
+        self.assertAlmostEqual(w, BASE_W + 2 * side)
         self.assertAlmostEqual(y, BASE_TOP - renderer.BOARD_MARGIN_TOP)
         self.assertGreaterEqual(y + h, FLOOR_Y)  # 床の上面まで入る
 
@@ -53,7 +56,19 @@ class TestBoardWorldRect(unittest.TestCase):
         x, y, w, h = rect_values(renderer.board_world_rect(pieces))
         self.assertAlmostEqual(y, BASE_TOP - 280.0 - renderer.BOARD_MARGIN_TOP)
         self.assertGreaterEqual(y + h, FLOOR_Y)
-        self.assertEqual((x, w), (0.0, float(config.SCREEN_W)))
+        side = renderer.BOARD_MARGIN_SIDE
+        self.assertAlmostEqual(x, BASE_X - side)  # どちらも土台の上に収まっている
+        self.assertAlmostEqual(w, BASE_W + 2 * side)
+
+    def test_req_002_board_widens_for_pieces_outside_base(self):
+        """REQ-002（T-109）: 土台からはみ出したオブジェクト（回転後の頂点）も左右に入れる。"""
+        renderer = load_renderer()
+        side = renderer.BOARD_MARGIN_SIDE
+        pieces = [(make_rect_shape(100, 40), Pose(BASE_X - 30.0, BASE_TOP - 20.0, 0.0)),  # 左端 = BASE_X - 80
+                  (make_rect_shape(200, 20), Pose(BASE_X + BASE_W + 40.0, 300.0, 90.0))]  # 90度で横幅 20
+        x, y, w, h = rect_values(renderer.board_world_rect(pieces))
+        self.assertAlmostEqual(x, BASE_X - 80.0 - side, places=6)
+        self.assertAlmostEqual(x + w, max(BASE_X + BASE_W, BASE_X + BASE_W + 40.0 + 10.0) + side, places=6)
 
     def test_req_002_board_uses_rotated_outline(self):
         """REQ-002（T-109）: 回転したオブジェクトは、回転後の頂点で高さを決める。"""
