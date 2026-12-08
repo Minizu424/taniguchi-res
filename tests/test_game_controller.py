@@ -8,6 +8,7 @@ T-067: GameController 3: 選択・スクロール・落下前の操作。
 T-069: GameController 4: 落下・静止・ターン交代。
 T-071: GameController 5: 崩壊と勝敗。
 T-073: GameController 6: 再対戦。
+T-091: GameView の placed_players（CR-001）。
 """
 
 import dataclasses
@@ -1142,6 +1143,69 @@ class TestRematch(TurnTestCase):
         self.fakes.camera.frame = None
         controller.tick(1 / 60)
         check_ignored("CAMERA_ERROR")
+
+
+
+# --- T-091 ---
+
+class TestPlacedPlayers(TurnTestCase):
+    """T-091: view().placed_players（各オブジェクトを落としたプレイヤー。CR-001）。"""
+
+    def test_req_001_placed_players_follow_turn_player_on_each_drop(self):
+        """REQ-001 AC-001-6: 落下するたびに placed_players が placed_pieces と同じ長さになり、最後の要素がそのターンのターンプレイヤーになる。"""
+        for first in (1, 2):
+            with self.subTest(first=first):
+                controller = self.start_match(chosen=first)
+                expected = []
+                for _ in range(4):
+                    self.aim_ready(controller)
+                    player = controller.view().turn_player
+                    controller.drop()
+                    controller.tick(1 / 60)
+                    view = controller.view()
+                    self.assertEqual(view.state, self.state("SIMULATING"))
+                    expected.append(player)
+                    self.assertEqual(len(view.placed_players), len(view.placed_pieces))
+                    self.assertEqual(view.placed_players, expected)  # 落下中
+                    self.world.settled = True
+                    controller.tick(1 / 60)
+                    self.world.settled = False
+                    self.assertEqual(controller.view().placed_players, expected)  # ターン交代の後も変わらない
+                self.assertEqual(expected, [first, 3 - first, first, 3 - first])
+
+    def test_req_001_placed_players_keep_collapsing_player_in_result(self):
+        """REQ-001 AC-001-6: 崩壊して RESULT になっても、崩したプレイヤーが最後の要素に入っている。"""
+        controller = self.start_match(chosen=2)
+        self.play_turn(controller)  # プレイヤー2
+        self.aim_ready(controller)  # プレイヤー1
+        self.collapse(controller)
+        view = controller.view()
+        self.assertEqual(view.state, self.state("RESULT"))
+        self.assertEqual(view.placed_players, [2, 1])
+        self.assertEqual(len(view.placed_players), len(view.placed_pieces))
+
+    def test_req_001_placed_players_are_empty_after_rematch(self):
+        """REQ-001 AC-001-6, REQ-009 AC-009-1: 再対戦で placed_players が空になる。"""
+        controller = self.start_match()
+        self.play_turn(controller)
+        self.aim_ready(controller)
+        self.collapse(controller)
+        self.assertEqual(len(controller.view().placed_players), 2)
+        controller.rematch()
+        self.assertEqual(controller.view().placed_players, [])
+        self.assertEqual(controller.view().placed_pieces, [])
+
+    def test_req_001_placed_players_exclude_held_piece(self):
+        """REQ-001 AC-001-6: 落下前（AIMING）のオブジェクトの分は placed_players に入らない。"""
+        controller = self.start_match(chosen=1)
+        self.assertEqual(controller.view().placed_players, [])  # CAMERA
+        self.aim_ready(controller)
+        view = controller.view()
+        self.assertIsNotNone(view.held_piece)
+        self.assertEqual(view.placed_players, [])
+        self.drop_and_settle(controller)
+        self.aim_ready(controller)  # プレイヤー2が落下前
+        self.assertEqual(controller.view().placed_players, [1])
 
 
 if __name__ == "__main__":
