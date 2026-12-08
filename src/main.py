@@ -45,7 +45,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # モデルはウィンドウを表示する前に読み込む（DES-017、NFR-001）
     try:
-        extractor = Extractor(config.MODEL_PATH, config.YOLO_SCORE_MIN, config.CLASSIC_MIN_AREA_RATIO)
+        extractor = Extractor(
+            config.MODEL_PATH, config.YOLO_SCORE_MIN, config.CLASSIC_MIN_AREA_RATIO,
+            fastsam_model_path=config.FASTSAM_MODEL_PATH, fastsam_params=config.FASTSAM_PARAMS,
+        )
     except ModelLoadError as e:
         logger.error("モデルを読み込めないため終了します: %s", e)
         show_model_error(e)

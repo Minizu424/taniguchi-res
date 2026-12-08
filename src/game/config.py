@@ -8,6 +8,7 @@ from pathlib import Path
 
 from src.physics.world import PhysicsConfig
 from src.shape.piece_shape import SizeParams
+from src.vision.extraction import FastSamParams
 
 # プロジェクトのルート（src/game/config.py から2つ上）
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,19 @@ YOLO_SCORE_MIN = 0.5  # YOLO の信頼度の下限（AC-003-5、暫定）
 CLASSIC_MIN_AREA_RATIO = 0.01  # 従来手法の候補の面積の下限（画像の面積に対する比。AC-003-6、暫定）
 MODEL_PATH = str(_PROJECT_ROOT / "models" / "yolov8n-seg.onnx")  # REQ-003 備考
 CAPTURE_LONG_SIDE = 1280  # 撮影画像の正規化後の長辺（design.md 9章 D-05）
+FASTSAM_MODEL_PATH = str(_PROJECT_ROOT / "models" / "FastSAM-s.onnx")  # REQ-003 備考（TBD-40、CR-003）
+
+# FastSAM-s の抽出と後処理の値（M1 に渡す。AC-003-9）。値はすべて暫定値（TBD-45、CR-003）。試遊で見直す。
+FASTSAM_PARAMS = FastSamParams(
+    conf=0.4,  # FastSAM の信頼度の下限
+    nms_iou=0.7,  # 重複した領域を除く NMS の IoU の閾値
+    min_area_ratio=0.005,  # 面積の下限（撮影画像に対する比。(a)）
+    max_area_ratio=0.5,  # 面積の上限（撮影画像に対する比。(a)）
+    hand_inside_ratio=0.6,  # 人のマスクの中に入る割合（(b)）
+    contain_ratio=0.8,  # 包含・破片の統合の割合（(c)(d)）
+    edge_band=0.15,  # 画面の端の帯の幅（(e)）
+    max_candidates=8,  # 候補の最大数（(f)）
+)
 
 # --- ゲーム内形状（REQ-005） ---
 MAX_VERTICES = 300  # AC-005-11
