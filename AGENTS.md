@@ -7,6 +7,7 @@
 - docs/specs/requirements.md（要求仕様書）
 - docs/specs/design.md（設計書）
 - docs/specs/tasks.md（タスクリスト）
+- docs/specs/tasks_m1_m2.md（M1 vision・M2 shape の追加タスクリスト。tasks.md の続きの番号を使う）
 - docs/specs/change_requests.md（変更要求）
 - コードと仕様が食い違う場合は仕様を正とし、勝手に直さず人間に報告する。
 
