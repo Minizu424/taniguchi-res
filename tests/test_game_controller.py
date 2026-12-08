@@ -20,11 +20,28 @@ import cv2
 import numpy as np
 
 from src.physics.world import Pose
-from src.shape.piece_shape import PieceShape
+from src.shape.piece_shape import PieceShape, SizeParams
 from src.game import config
 from src.shape.piece_shape import build_piece_shape, make_thumbnail
 from src.vision.extraction import Candidate, ExtractionResult
 from tests.fakes import FakeCamera, FakeExtractor, FakeWorld, FakeWorldFactory
+
+# テスト用の大きさのパラメータ。config.SIZE_PARAMS は試遊で見直す暫定値（TBD-27、CR-002）のため、
+# その値に依存しないよう、テストではこの固定の値を使う。偽の候補（半径 60px・100px の円など）が
+# 面積・長さの上限・下限に張り付かず、候補ごとに違う大きさになる値にしてある。
+TEST_SIZE_PARAMS = SizeParams(
+    base_scale=0.5,
+    area_min=2500.0,
+    area_max=37500.0,
+    length_min=50.0,
+    length_max=250.0,
+    max_vertices=config.MAX_VERTICES,
+)
+# GameController に渡す config。SIZE_PARAMS だけを TEST_SIZE_PARAMS に差し替え、ほかは config と同じ値にする。
+TEST_CONFIG = types.SimpleNamespace(
+    **{name: getattr(config, name) for name in dir(config) if name.isupper()},
+)
+TEST_CONFIG.SIZE_PARAMS = TEST_SIZE_PARAMS
 
 GAME_STATES = {
     "CAMERA_ERROR", "CAMERA", "REVIEW", "SELECT",
@@ -189,7 +206,7 @@ class ControllerTestCase(unittest.TestCase):
             rng=FakeRng(chosen),
         )
         return GameController(self.fakes.camera, self.fakes.extractor,
-                              self.fakes.world_factory, self.fakes.rng, config)
+                              self.fakes.world_factory, self.fakes.rng, TEST_CONFIG)
 
     def state(self, name: str):
         return getattr(load_controller_module().GameState, name)
@@ -497,7 +514,7 @@ WORLD_CHANGING_CALLS = {"add_piece", "step", "resume", "clear"}  # 位置・速�
 
 def expected_shape(index: int, count: int = 2):
     """make_result(count) の index 番目の候補から作られるゲーム内形状。"""
-    return build_piece_shape(make_result(count).candidates[index], config.SIZE_PARAMS)
+    return build_piece_shape(make_result(count).candidates[index], TEST_SIZE_PARAMS)
 
 
 def bottom_offset(shape) -> float:
@@ -902,7 +919,7 @@ class TestTurnChange(TurnTestCase):
         view = controller.view()
         self.assertEqual(view.state, self.state("SELECT"))
         self.assertEqual(len(view.thumbnails), 1)
-        expected = make_thumbnail(build_piece_shape(second.candidates[0], config.SIZE_PARAMS))
+        expected = make_thumbnail(build_piece_shape(second.candidates[0], TEST_SIZE_PARAMS))
         np.testing.assert_array_equal(view.thumbnails[0], expected)
 
 
@@ -1082,7 +1099,7 @@ class TestRematch(TurnTestCase):
         view = controller.view()
         self.assertEqual(view.state, self.state("SELECT"))
         self.assertEqual(len(view.thumbnails), 1)
-        expected = make_thumbnail(build_piece_shape(second.candidates[0], config.SIZE_PARAMS))
+        expected = make_thumbnail(build_piece_shape(second.candidates[0], TEST_SIZE_PARAMS))
         np.testing.assert_array_equal(view.thumbnails[0], expected)
 
     def test_req_001_rematch_decides_first_player_again_with_rng(self):
