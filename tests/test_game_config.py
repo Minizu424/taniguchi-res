@@ -92,6 +92,28 @@ class TestShapeConstants(unittest.TestCase):
         config = load_config()
         self.assertEqual(config.MAX_VERTICES, 300)
 
+    def test_req_005_ac_005_4_size_params_base_scale_is_0_15(self):
+        """REQ-005 AC-005-4: 基準倍率は 0.15（TBD-27・CR-002 の暫定値。T-097）。"""
+        config = load_config()
+        self.assertAlmostEqual(config.SIZE_PARAMS.base_scale, 0.15)
+
+    def test_req_005_ac_005_6_size_params_area_is_2500_to_20000(self):
+        """REQ-005 AC-005-6: 面積の下限・上限は 2500px²・20000px²（TBD-27・CR-002 の暫定値。T-097）。"""
+        config = load_config()
+        self.assertAlmostEqual(config.SIZE_PARAMS.area_min, 2500.0)
+        self.assertAlmostEqual(config.SIZE_PARAMS.area_max, 20000.0)
+
+    def test_req_005_ac_005_7_size_params_length_is_50_to_180(self):
+        """REQ-005 AC-005-7: 長さの下限・上限は 50px・180px（TBD-27・CR-002 の暫定値。T-097）。"""
+        config = load_config()
+        self.assertAlmostEqual(config.SIZE_PARAMS.length_min, 50.0)
+        self.assertAlmostEqual(config.SIZE_PARAMS.length_max, 180.0)
+
+    def test_req_005_ac_005_11_size_params_max_vertices_is_300(self):
+        """REQ-005 AC-005-11: SIZE_PARAMS の頂点数の上限は MAX_VERTICES と同じ 300（design.md 3.4。T-097）。"""
+        config = load_config()
+        self.assertEqual(config.SIZE_PARAMS.max_vertices, 300)
+
 
 if __name__ == "__main__":
     unittest.main()
