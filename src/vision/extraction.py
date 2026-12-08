@@ -3,7 +3,8 @@
 T-005 で Candidate と ExtractionResult を、T-007 で normalize_capture を、
 T-009 で make_cutout を、T-011 で Extractor のモデル読み込みと ModelLoadError を、
 T-013 で従来手法による抽出を、T-015 で YOLO の推論（前処理と検出結果の読み出し）を、
-T-016 で YOLO のマスクの復元と Candidate の作成を定義した。
+T-016 で YOLO のマスクの復元と Candidate の作成を、
+T-113 で FastSamParams と "fastsam" の値（CR-003）を定義した。
 """
 
 import logging
@@ -85,8 +86,8 @@ class Candidate:
     contour: np.ndarray  # (N, 2) float64。画像座標の輪郭（閉じた多角形、始点を末尾に重複させない）
     cutout: np.ndarray  # (h, w, 4) uint8。切り抜き画像（BGRA）
     bbox: tuple[int, int, int, int]  # (x, y, w, h)。画像座標
-    source: Literal["yolo", "classic"]  # どちらの方法で得たか
-    score: float  # YOLO の信頼度。classic の場合は 1.0
+    source: Literal["fastsam", "yolo", "classic"]  # どの方法で得たか（破片をまとめた候補も "fastsam"。CR-003）
+    score: float  # FastSAM・YOLO の信頼度。classic の場合は 1.0
 
 
 @dataclass
@@ -94,7 +95,21 @@ class ExtractionResult:
     """物体抽出の結果（REQ-003）。"""
 
     candidates: list[Candidate]  # 0 個以上
-    method: Literal["yolo", "classic", "none"]  # none は候補0個（AC-003-3）
+    method: Literal["fastsam", "yolo", "classic", "none"]  # none は候補0個（AC-003-3）。yolo・classic は戻し（AC-003-6）
+
+
+@dataclass
+class FastSamParams:
+    """FastSAM-s の抽出と後処理の値（AC-003-9、design.md 3.3）。M4 の config が持ち、Extractor に渡す。値は TBD-45。"""
+
+    conf: float  # FastSAM の信頼度の下限
+    nms_iou: float  # 重複した領域を除く NMS の IoU の閾値
+    min_area_ratio: float  # 面積の下限（撮影画像に対する比。(a)）
+    max_area_ratio: float  # 面積の上限（撮影画像に対する比。(a)）
+    hand_inside_ratio: float  # 人のマスクの中に入る割合（(b)）
+    contain_ratio: float  # 包含・破片の統合の割合（(c)(d)）
+    edge_band: float  # 画面の端の帯の幅（撮影画像の幅・高さに対する比。(e)）
+    max_candidates: int  # 候補の最大数（(f)）
 
 
 def _check_bgr_image(image: np.ndarray) -> None:
