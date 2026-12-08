@@ -1,7 +1,7 @@
 # 設計書: 〈アプリ名〉
 
-- バージョン: v0.5
-- 対応する要求仕様書: docs/specs/requirements.md v1.0
+- バージョン: v0.6
+- 対応する要求仕様書: docs/specs/requirements.md v1.1
 
 > 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk を使う（採用は確定済み。9章 D-01）。
 
@@ -45,7 +45,7 @@
 | M2 shape（`src/shape/piece_shape.py`） | 輪郭からゲーム内形状（頂点列）を作る。頂点数の上限（300）への間引き、基準倍率による拡大・縮小、面積・長さの制限。選択画面用のサムネイル作成 | | NumPy、OpenCV（cv2.resize などの画像操作のみ） |
 | M3 physics（`src/physics/world.py`, `src/physics/layout.py`） | 重力・衝突の2D物理演算。凹形状の衝突（凸多角形への分解）、物理演算の停止・再開、床との接触（崩壊）の判定、静止の判定、タワーの最上部の高さ | 本田 | pymunk（D-01）、NumPy、M2 の `PieceShape`（データ型のみ）、Python 標準ライブラリ（json, math, numbers など） |
 | M4 game（`src/game/controller.py`, `src/game/turn.py`, `src/game/aim.py`, `src/game/scroll.py`, `src/game/config.py`） | 画面の状態遷移、先攻の決定・ターン交代・勝利数、落下前の位置・角度の操作と制限時間、表示範囲のスクロール。定数（暫定値・試遊で決める値）の一元管理 | | M1・M2・M3 の公開インタフェース、Python 標準ライブラリ（random, math, dataclasses, enum）。**PyQt5 には依存しない** |
-| M5 ui（`src/ui/main_window.py`, `src/ui/renderer.py`, `src/ui/coords.py`, `src/main.py`） | ウィンドウ・各画面の表示、入力イベントの受け取りとゲーム画面座標への換算、表示倍率の計算と黒い帯、毎フレームの `tick` 呼び出し | | PyQt5、NumPy、M4 の公開インタフェース（`GameController` と `GameView`） |
+| M5 ui（`src/ui/main_window.py`, `src/ui/renderer.py`, `src/ui/coords.py`, `src/ui/effects.py`, `src/main.py`） | ウィンドウ・各画面の表示、入力イベントの受け取りとゲーム画面座標への換算、表示倍率の計算と黒い帯、毎フレームの `tick` 呼び出し。演出（対戦開始・ターン交代・静止・崩壊・紙吹雪）の判定と描画 | | PyQt5、NumPy、M4 の公開インタフェース（`GameController` と `GameView`） |
 
 ## 3. データ構造
 
@@ -123,6 +123,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
   view_top_y: float                     # 現在の表示範囲の上端（ワールド座標）
   held_piece: tuple[PieceShape, Pose] | None   # 落下前のオブジェクト
   placed_pieces: list[tuple[PieceShape, Pose]] # 物理演算中・積まれたオブジェクト
+  placed_players: list[int]             # placed_pieces と同じ順の、各オブジェクトを落としたプレイヤー（1 または 2。AC-001-6）
   remaining_seconds: int | None         # 残り時間（切り上げ済みの整数秒。AC-006-13）
   time_warning: bool                    # 残り5秒以下なら True（AC-006-27）
   winner: int | None                    # 勝者（RESULT のときのみ）
@@ -325,10 +326,10 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
   - 撮影・選択の操作: `shoot()`、`retake()`、`confirm_shot()`、`select_candidate(index: int)`、`retry_camera()`、`rematch()`
   - 落下前の操作（`AimController` への中継）: `drag_start(x, y)`、`drag_move(x, y)`、`drag_end()`、`key_move(direction, is_repeat)`、`rotate_key(direction, pressed, is_repeat)`、`wheel(angle_delta_y)`、`drop()`
 - 入力 / 出力: 座標はゲーム画面座標。状態に合わない操作は無視する（例: SCROLLING 中の落下前の操作。AC-006-28）。
-- 事前条件 / 事後条件: 状態遷移は5章のとおり。カメラ起動失敗の表示中・再試行の前後で、ターンプレイヤーと積まれたオブジェクトを変えない（AC-002-8）。崩壊判定・勝敗表示ではスクロールしない（AC-008-10）。崩壊以外の条件で対戦を終えない（AC-008-9）。
+- 事前条件 / 事後条件: 状態遷移は5章のとおり。`view().placed_players` は `placed_pieces` と同じ長さ・同じ順で、各オブジェクトを `add_piece` したときのターンプレイヤーを入れる（AC-001-6）。カメラ起動失敗の表示中・再試行の前後で、ターンプレイヤーと積まれたオブジェクトを変えない（AC-002-8）。崩壊判定・勝敗表示ではスクロールしない（AC-008-10）。崩壊以外の条件で対戦を終えない（AC-008-9）。
 - 例外: 送出しない。`Extractor` が予期しない例外を出した場合は6章のとおり扱う。
 - 担当者:
-- 対応REQ: REQ-001〜REQ-009 全体の流れ（特に AC-001-2, AC-001-3, AC-002-2, AC-002-3, AC-002-5, AC-002-6, AC-002-8, AC-003-3, AC-004-2〜AC-004-4, AC-006-4, AC-008-3, AC-008-4, AC-008-9, AC-008-10, AC-009-1, AC-009-2）
+- 対応REQ: REQ-001〜REQ-009 全体の流れ（特に AC-001-2, AC-001-3, AC-001-6, AC-002-2, AC-002-3, AC-002-5, AC-002-6, AC-002-8, AC-003-3, AC-004-2〜AC-004-4, AC-006-4, AC-008-3, AC-008-4, AC-008-9, AC-008-10, AC-009-1, AC-009-2）
 
 ### M5 ui
 
@@ -354,6 +355,28 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 - 例外: なし。
 - 担当者:
 - 対応REQ: REQ-001〜REQ-009 の画面表示、NFR-002（描画のフレームレート）、NFR-004
+
+### DES-018: `EffectTracker`（`src/ui/effects.py`）
+- シグネチャ:
+  - `EffectTracker()`
+  - `update(view: GameView, now: float) -> None` … 毎フレーム、`MainWindow` が `tick` の後に呼ぶ。前回の `view` との違いから演出を起こす。`now` は秒（単調増加）
+  - `active(now: float) -> list[Effect]` … その時刻に表示する演出。`Effect(kind: str, player: int, progress: float)`。`progress` は演出の始めからの割合（0.0〜1.0）
+  - `blocks_input(now: float) -> bool` … 画面上のボタン・サムネイルのクリックを受け付けない時間なら True
+- 演出の起こり方（前回の `view` → 今回の `view`）:
+  | 変化 | 演出（kind・長さ） | クリック |
+  |------|------------------|----------|
+  | 最初の `view`、または RESULT → RESULT 以外（対戦開始・再対戦） | `first_player`（1.5秒、先攻のプレイヤー） | 受け付けない（AC-001-5） |
+  | SIMULATING → CAMERA / CAMERA_ERROR（崩壊なしで確定） | `safe`（1.0秒、落としたプレイヤー）→ 続けて `turn`（1.5秒、新しいターンプレイヤー） | 受け付けない（AC-008-12, AC-001-5） |
+  | SIMULATING → RESULT（崩壊） | `collapse`（1.0秒、落としたプレイヤー）。揺れの量は `progress` から決める | 受け付けない（AC-008-13） |
+  | RESULT の間（`collapse` の後） | `confetti`（勝者。RESULT の間続く） | 受け付ける |
+  | それ以外 | なし | 受け付ける |
+- 入力 / 出力: 時間はすべて引数の `now` で扱い、時計を自分で読まない（テストで固定の値を渡すため）。演出の長さは `src/ui/effects.py` の定数（暫定値）。
+- 事前条件 / 事後条件: ゲームの状態を変えない（`view` を読むだけ）。`Renderer` は `active()` の結果で演出を描き、`collapse` の間は勝敗のパネルを描かない（AC-008-13）。`MainWindow` は `blocks_input()` が True の間、ボタン・サムネイルのクリックを controller に渡さない。キー・ドラッグ・ホイールは止めない（演出は撮影画面と勝敗画面で起き、落下前の操作と重ならないため）。
+- 例外: なし。
+- 担当者: 伊藤優希
+- 対応REQ: REQ-001（AC-001-5）、REQ-008（AC-008-12, AC-008-13）、REQ-009（AC-009-7）
+
+M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの色（プレイヤー1 = 赤、プレイヤー2 = 青。`src/ui/renderer.py` の定数）、ヘッダーのターンプレイヤー表示（色の帯、文字の高さ 40px 以上）と外周の色枠（AC-001-7）、オブジェクトの縁（`held_piece` はターンプレイヤー、`placed_pieces[i]` は `placed_players[i]` の色。AC-001-6）、残り5秒以下の数字の拡大・縮小（AC-006-29）。
 
 ### DES-017: `main()`（`src/main.py`）
 - 入力 / 出力: `Camera`・`Extractor`・`PhysicsWorld`・`GameController`・`MainWindow` を組み立て、アプリを起動する。
@@ -399,22 +422,22 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
   - M2: 頂点の間引き（300以下はそのまま、300超は ⌊k×N/300⌋）、面積・長さの制限と優先順位、縦横比が保たれること、サムネイルの大きさの比。正解は手計算できる正方形・長方形・L字形で作る。
   - M3: 重力で落ちること、床との接触、静止の判定（継続時間のリセットを含む）、`freeze` 中に動かないこと、`resume` で速度が0になること、凹形状の衝突。NFR-003 は `tests/data/layouts/` の5種類の配置で、10秒（シミュレーション時間）以内に静止することを確認する。
   - M4: 偽物の `Camera`・`Extractor`・`PhysicsWorld` を注入し、`tick(dt)` に固定の値を渡して状態遷移・制限時間・スクロール・ターン交代・勝利数を確認する。乱数は `random.Random(固定値)` を渡す（ただし先攻の割合の統計は検証しない。AC-001-4）。
-  - M5: `LetterboxTransform` の座標換算だけを自動テストする。
+  - M5: `LetterboxTransform` の座標換算と、`EffectTracker` の演出の判定（固定の `GameView` と時刻を渡し、どの演出がいつまで起き、いつクリックを止めるか）を自動テストする（`tests/test_ui_effects.py`）。描画の見た目は手動テストで確認する。
 - **テスト画像の置き場所と正解の決め方**: `data/test_images/extraction/` に20枚（学習済みクラスの物体のみ10枚、クラス外の物体のみ10枚。それぞれ背景色2色以上。AC-003-7）。正解マスクは作らず、AC-003-4 の目視判定（3人中2人以上）で合否を決め、`docs/reviews/acceptance_review.md` に記録する（AC-003-8）。
 - **手動で確認すること**: カメラの起動・再試行（macOS のカメラ許可を含む）、AC-003-2 の目視判定、NFR-001（5秒以内）・NFR-002（30fps）・NFR-003（実機での確定時間）の計測、ウィンドウの拡大・縮小と全画面表示（NFR-004）、ホイールとトラックパッドの回転の向き（Windows と macOS の両方）、キーリピートでの移動。
 
 ## 8. 要求との対応表
 | REQ / NFR | DES | 備考 |
 |-----------|-----|------|
-| REQ-001 2人交互のターン制対戦 | DES-011, DES-014, DES-016 | 先攻の決定・交代は DES-011、流れは DES-014、表示は DES-016 |
+| REQ-001 2人交互のターン制対戦 | DES-011, DES-014, DES-016, DES-018 | 先攻の決定・交代は DES-011、流れは DES-014、表示は DES-016、演出は DES-018 |
 | REQ-002 カメラによる物体の撮影 | DES-001, DES-002, DES-014, DES-016 | 再試行と状態の保持は DES-014 |
 | REQ-003 背景除去と物体の輪郭抽出 | DES-002, DES-003, DES-004, DES-017 | YOLO を優先し、検出がなければ従来手法 |
 | REQ-004 複数物体からの選択 | DES-004, DES-008, DES-014, DES-016 | サムネイルの縮尺は DES-008 |
 | REQ-005 輪郭に基づくゲーム内オブジェクトの生成 | DES-005, DES-006, DES-007, DES-002 | 基準倍率の前提として撮影画像を正規化（DES-002） |
 | REQ-006 落下前の位置・角度の調整と落下 | DES-012, DES-013, DES-014, DES-015, DES-016 | 操作は DES-012、スクロールは DES-013、座標換算は DES-015 |
 | REQ-007 重力・衝突の2D物理演算 | DES-009 | 物理演算の停止・再開を含む |
-| REQ-008 タワーの崩壊判定と勝敗表示 | DES-009, DES-014, DES-016 | 判定は DES-009、勝敗の決定は DES-014 |
-| REQ-009 対戦終了後の再対戦 | DES-011, DES-014, DES-016 | 勝利数は DES-011 |
+| REQ-008 タワーの崩壊判定と勝敗表示 | DES-009, DES-014, DES-016, DES-018 | 判定は DES-009、勝敗の決定は DES-014、セーフ！・崩壊！の演出は DES-018 |
+| REQ-009 対戦終了後の再対戦 | DES-011, DES-014, DES-016, DES-018 | 勝利数は DES-011、紙吹雪は DES-018 |
 | NFR-001 物体抽出の処理時間 | DES-003, DES-017 | モデルは起動時に読み込む |
 | NFR-002 描画・物理演算の滑らかさ | DES-005, DES-009, DES-016 | 頂点数の上限、固定時間刻み |
 | NFR-003 判定確定までの時間 | DES-009, DES-010 | テスト用の配置ファイル |
@@ -444,3 +467,4 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 | v0.3 | 2026-12-06 | 「重心」を多角形の面としての重心と定義（D-12 を追加）。3.3 の `PieceShape.vertices` と DES-007 の手順5に明記 |
 | v0.4 | 2026-12-06 | 3.3 の `PieceShape.centroid_in_cutout` と DES-007 の手順5に、切り抜き画像の左上を原点とした重心の位置（px）であることを明記。輪郭との重なりの誤差は 1px + 0.5×scale |
 | v0.5 | 2026-12-07 | M3 の実装に合わせて更新。2章の M3 のファイルに `src/physics/layout.py`、依存してよいものに Python 標準ライブラリ（json, math, numbers など）を追加。DES-010 に、JSON の頂点から作る `PieceShape` のほかの項目（area・length は M3 で計算、scale = 1.0、cutout は空の画像 (1, 1, 4)、centroid_in_cutout = (0.0, 0.0)）を追記。D-01（pymunk）の採用が確定したことを反映し、冒頭の前提と2章の「要確認」も合わせて直した。DES-010 の例外にファイルが存在しない場合の `FileNotFoundError` を追記。DES-009 に `Pose`・`PhysicsConfig` を `src/physics/world.py` で定義することを追記 |
+| v0.6 | 2026-12-08 | CR-001 を反映（requirements.md v1.1 に対応）。3.3 の `GameView` に `placed_players` を追加し、DES-014 に追記。DES-018 `EffectTracker`（`src/ui/effects.py`）を追加し、DES-016 の描画にプレイヤーの色・ターンプレイヤーの表示・外周の枠・オブジェクトの縁・残り時間の拡大縮小を追記。2章の M5 のファイルと責務、7章の M5 の単体テスト、8章の対応表を更新 |
