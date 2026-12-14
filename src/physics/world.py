@@ -6,6 +6,7 @@
 - T-037: 床との接触の判定（has_floor_contact）
 - T-039: 静止の判定（is_settled）と休止（スリープ）
 - T-041: 物理演算の停止・再開（freeze, resume）、高さ（tower_top_y）、全消去（clear）
+- T-107: 繰り返し回数（SOLVER_ITERATIONS）と接触中の減衰（CONTACT_DAMPING）（CR-004 の B・D）
 
 座標はワールド座標（y 下向き、重力は +y 方向）。角度は度で、正が右回り。
 y 下向きの座標系では、pymunk の角度（ラジアン、数学的に正の回転）と向きが一致する。
@@ -73,6 +74,46 @@ MIN_PART_AREA = 1e-9
 # T-034 の重なりのテスト（静止後の重なり面積）が通らなくなるため、1.0 秒以上にする。
 # 静止の継続時間（settle_duration = 2 秒）より短くし、休止が静止の確定を助けるようにする。
 SLEEP_TIME_THRESHOLD = 1.0
+# 物理演算の繰り返し回数（Space.iterations、DES-009、CR-004 の B）。pymunk の既定値は 10。
+# 積み重ねた物体どうしの接触の力を解ききり、ずれ・押し出しを減らす
+SOLVER_ITERATIONS = 50
+# 接触中の減衰（DES-009、AC-007-7、CR-004 の D）。土台・床・他のオブジェクトのいずれかと接触点のある
+# オブジェクトだけ、step_dt 刻みごとに速度・角速度に CONTACT_DAMPING ** step_dt を掛ける
+# （1秒あたり 0.2 を残す）。空中を落ちているオブジェクトには掛けない（AC-007-1）
+CONTACT_DAMPING = 0.2
+
+
+def _has_contact(body) -> bool:
+    """body が他の形状（土台・床・他のオブジェクト）と接触点を持っているか（CR-004 の D）。"""
+    touching = False
+
+    def check(arbiter):
+        nonlocal touching
+        if not touching and arbiter.contact_point_set.points:
+            touching = True
+
+    body.each_arbiter(check)
+    return touching
+
+
+def _contact_damped_velocity(body, gravity, damping, dt):
+    """Body の速度の更新（velocity_func）。重力による更新はこれまでどおり行い、
+    そのうえで接触点があれば速度・角速度に CONTACT_DAMPING ** dt を掛ける（DES-009、CR-004 の D）。
+
+    pymunk はこの関数を step_dt 刻みごとに、休止（スリープ）していない物体についてだけ呼ぶ。
+    衝突の検出は速度の更新より前に行われるので、arbiter はその刻みの接触を表す。
+
+    標準の更新は v' = v × damping + (gravity + force / m) × dt、ω' = ω × damping + torque / I × dt。
+    減衰を掛けた後の値 (v × damping + gravity × dt) × keep は、damping と gravity にそれぞれ keep を
+    掛けて標準の更新に渡せば同じになる（このモジュールは force・torque を使わず、常に0）。
+    更新の後で body.velocity に代入しないのは、pymunk の速度の代入が物体を起こし（activate）、
+    休止までの時間を毎刻み0に戻してしまい、休止（AC-007-7）しなくなるため。
+    """
+    if _has_contact(body):
+        keep = CONTACT_DAMPING ** dt
+        gravity = gravity * keep
+        damping = damping * keep
+    pymunk.Body.update_velocity(body, gravity, damping, dt)
 
 
 def _signed_area(points) -> float:
@@ -140,6 +181,7 @@ class PhysicsWorld:
         # 「重力 × 時間刻み」（約 7.5px/秒）を使うため、静止の基準より甘くなり、
         # 静止の条件を満たしていない物体が休止して速度0として扱われてしまう
         self._space.idle_speed_threshold = config.settle_speed
+        self._space.iterations = SOLVER_ITERATIONS  # 接触の力を解き直す回数（CR-004 の B）
         self._bodies: dict[int, pymunk.Body] = {}
         self._next_id = 0
         self._pending_time = 0.0  # まだ進めていない時間（秒）。step で持ち越す
@@ -186,6 +228,7 @@ class PhysicsWorld:
         body = pymunk.Body()  # 質量・慣性モーメント・重心は衝突形状の密度から計算される
         body.position = (float(pose.x), float(pose.y))
         body.angle = math.radians(pose.angle_deg)
+        body.velocity_func = _contact_damped_velocity  # 接触中の減衰（CR-004 の D）
 
         # 凹形状を凸多角形に分解して衝突形状を作る（T-035、AC-005-9）
         polys = []
