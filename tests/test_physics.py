@@ -9,11 +9,14 @@
 - T-042: テスト用の配置ファイルの読み込み（load_layout）
 - T-044: テスト用の配置ファイル5種類（tests/data/layouts/）が読めること
 - T-045: 判定確定までの時間（NFR-003-1、シミュレーション時間）
+- T-106: 繰り返し回数と接触中の減衰（CR-004 の B・D、REQ-007 AC-007-1, AC-007-3, AC-007-5, AC-007-7、NFR-003）
 """
 
 import importlib
 import json
+import math
 import os
+import random
 import tempfile
 import unittest
 
@@ -221,6 +224,17 @@ OVERLAP_TOL_PX2 = 1.0  # 重なり面積の許容値（px²、AC-007-2）
 MOVED_MIN_PX = 2.0  # 「押されて位置が変わった」とみなす移動量の下限（px、AC-007-3）
 INSIDE_TOL_PX = 1.0  # 凸包の内側の判定の許容誤差（px、AC-005-9）
 
+# AC-007-3 の横からぶつける板の配置（T-106 で見直し）。
+# 以前の配置（30×300、傾き −25度、すき間 120px）では、板が倒れる間ずっと土台に触れていて
+# 接触中の減衰（CR-004 の D）を受け、上の正方形が動く距離が 2.2px（基準 2.0px）しかなかった。
+# 板を近づけて重くし、倒れた板が上の正方形の右上の角に当たって押しのけるようにした。
+# 値を少し変えても（幅 ±5px、高さ ±10px、傾き ±1度、すき間 ±3px の 81 通り）、動く距離は
+# 減衰なしで 126px 以上、接触中の減衰 0.2 で 51px 以上になることを確かめた中央の値
+SIDE_HIT_PLANK_W = 42.0
+SIDE_HIT_PLANK_H = 290.0
+SIDE_HIT_LEAN_DEG = -13.0  # 左回りに傾けて、左（積まれたオブジェクトの側）へ倒す
+SIDE_HIT_GAP = 3.0  # 上の正方形の右の面と、傾ける前の板の左の面（板の重心の x − 幅/2）の x の差（px）
+
 
 def polygon_centroid(vertices):
     """多角形（凹形状も可）の面積重心を返す。"""
@@ -374,10 +388,10 @@ POSITION_MATCH_TOL = 1e-6  # 内部の物体と poses() の ID を位置で対�
 
 
 def inspect_physics_internals(world):
-    """PhysicsWorld の内部の pymunk オブジェクトを読み出す（T-034 (4)(5)、T-038 (3)、T-040 (2)、案B）。
+    """PhysicsWorld の内部の pymunk オブジェクトを読み出す（T-034 (4)(5)、T-038 (3)、T-040 (2)、T-106、案B）。
 
     DES-009 の公開インタフェースには質量・摩擦係数・反発係数・休止（スリープ）の
-    有無・速度・角速度を読み出す方法がないため、テストで内部（pymunk の空間）を参照するのは
+    有無・速度・角速度・繰り返し回数を読み出す方法がないため、テストで内部（pymunk の空間）を参照するのは
     この関数1か所だけにする。内部の実装が変わったときは、この関数だけを直す。
 
     戻り値:
@@ -392,6 +406,7 @@ def inspect_physics_internals(world):
         - bbox: (x_min, y_min, x_max, y_max) ワールド座標
         - material: (摩擦係数, 反発係数)
       sleep_time_threshold: 休止するまでの時間（秒）。pymunk の既定値は無限大（休止しない）（T-038）
+      iterations: 物理演算の繰り返し回数（Space.iterations）。pymunk の既定値は 10（T-106、CR-004 の B）
     """
     import pymunk
 
@@ -427,6 +442,7 @@ def inspect_physics_internals(world):
         "pieces": pieces,
         "static_shapes": static_shapes,
         "sleep_time_threshold": float(space.sleep_time_threshold),
+        "iterations": int(space.iterations),
     }
 
 
@@ -507,12 +523,13 @@ class TestPhysicsWorldCollision(unittest.TestCase):
         still = self.world.poses()[top_id]
         self.assertLessEqual(abs(still.x - before.x), STILL_TOL_PX)
 
-        # 積まれたオブジェクトの右に、左へ 25 度傾けた板（30×300）を立てる。
-        # 板は倒れて、上の正方形の右側面に当たる
-        plank_w, plank_h, lean_deg = 30.0, 300.0, -25.0
-        plank_x = 640.0 + HALF + 120.0 + plank_w / 2
-        plank_y = 550.0 - (plank_h / 2) * np.cos(np.radians(lean_deg)) - 12.0
-        self.add(rect_vertices(plank_w, plank_h), plank_x, plank_y, lean_deg)
+        # 積まれたオブジェクトのすぐ右に、左へ傾けた板を立てる。
+        # 板は倒れて、上の正方形の右上の角に横から当たり、正方形を左へ押しのける
+        plank_x = 640.0 + HALF + SIDE_HIT_GAP + SIDE_HIT_PLANK_W / 2
+        plank_y = 550.0 - (SIDE_HIT_PLANK_H / 2) * np.cos(np.radians(SIDE_HIT_LEAN_DEG)) - 12.0
+        self.add(
+            rect_vertices(SIDE_HIT_PLANK_W, SIDE_HIT_PLANK_H), plank_x, plank_y, SIDE_HIT_LEAN_DEG
+        )
         self.world.step(SETTLE_SECONDS)
 
         after = self.world.poses()[top_id]
@@ -1394,6 +1411,279 @@ class TestJudgementTimeNfr003(unittest.TestCase):
                     SETTLE_ANGULAR_LIMIT_DEG,
                     f"{case}: 静止と判定された時点（{settled_at:.3f} 秒）で角速度が 1度/秒 を超える物体がある",
                 )
+
+
+# ---- T-106 のテスト用の補助 ----
+
+SOLVER_ITERATIONS = 50  # 物理演算の繰り返し回数（DES-009、CR-004 の B）
+CONTACT_KEEP_PER_SECOND = 0.2  # 接触中の減衰で、1秒あたりに残す速度の割合（DES-009、CR-004 の D）
+DAMP_FALL_SECONDS = 0.5  # 減衰を確かめるため、接触したまま落下させる時間（秒）
+DAMP_TOL = 0.05  # 落下距離の許容誤差（相対。AC-007-1 の自由落下のテストと同じ 5%）
+CONTACT_OVERLAP_PX = 0.5  # 接触した状態で放すため、相手の形状に重ねておく量（px）
+DAMP_SIDE = 20.0  # 減衰を確かめる正方形の一辺（px）。土台の側面（高さ 150px）に接したまま 0.5 秒落ちられる大きさ
+DAMP_HALF = DAMP_SIDE / 2
+
+
+def damped_fall_distance(gravity, keep_per_second, t):
+    """静止から放し、速度に毎秒 keep_per_second を残す減衰を受けながら t 秒落ちたときの落下距離。
+
+    dv/dt = g − k v（k = −ln(keep_per_second)）を解いた y = (g/k) t − (g/k²)(1 − e^(−k t))。
+    step_dt 刻みで「CONTACT_DAMPING ** step_dt」を掛ける実装（DES-009）は、刻みが小さい（1/120 秒）ので
+    この式との差が 1% ほどになる。減衰がなければ ½ g t²（0.5 秒で 112.5px。この式では 87.4px）。
+    """
+    k = -math.log(keep_per_second)
+    return (gravity / k) * t - (gravity / k ** 2) * (1.0 - math.exp(-k * t))
+
+
+# 10個続けて積むテストの値（CR-004 の T-105 の検証と同じ流れ・物体）
+STACK_COUNT = 10  # 落とす個数
+STACK_SIDE = 60.0  # 正方形の一辺（px）
+STACK_RECT_W, STACK_RECT_H = 120.0, 40.0  # 長方形の幅・高さ（px）
+STACK_CENTER_X = 640.0  # 土台の中央の x（base_rect の x + 幅 / 2）
+STACK_AIM_JITTER_PX = 10.0  # 落とす位置のずれ（プレイヤーの狙いのずれ。±px）
+STACK_DROP_GAP_PX = 150.0  # 積まれた物体の最上部と落とす物体の下端の余白（px。M4 の MIN_GAP、AC-006-9）
+STACK_SHIFT_MAX_PX = 30.0  # 各オブジェクトの重心の横のずれの上限（px）
+STACK_SETTLE_LIMIT = 10.0  # 落としてから is_settled が True になるまでの上限（秒、NFR-003-1 と同じ）
+STACK_SEEDS = (0, 1, 2, 3, 4)  # 落とす位置のずれの乱数の種（固定。T-105 と同じ 0〜4）
+
+
+class TestSolverAndMaterial(unittest.TestCase):
+    """T-106 (1)(2): 摩擦は変えず、繰り返し回数を 50 にする（DES-009、CR-004 の A は採用しない・B）。
+
+    全オブジェクトと土台の摩擦が 0.7 であることは T-034 (5) のテスト（そのまま残す）で確かめる。
+    ここでは床を含む全ての静的な形状と、繰り返し回数を確かめる。
+    """
+
+    def setUp(self):
+        self.world_mod = load_world()
+        self.config = self.world_mod.PhysicsConfig()
+        self.world = self.world_mod.PhysicsWorld(self.config)
+
+    # (1) AC-007-5
+    def test_req_007_floor_and_base_have_friction_0_7_and_elasticity_0_1(self):
+        """REQ-007 AC-007-5（CR-004）: 床・土台の全形状の摩擦係数が 0.7、反発係数が 0.1 のまま
+        （各形状に設定する値。実際に効く摩擦 0.49 にするため √0.7 などに変えていない）。"""
+        static_shapes = inspect_physics_internals(self.world)["static_shapes"]
+        # 床（上面 y = floor_y）と土台（上面 y = base_rect の y）の両方がある
+        tops = sorted(round(s["bbox"][1]) for s in static_shapes)
+        self.assertIn(round(self.config.floor_y), tops)
+        self.assertIn(round(self.config.base_rect[1]), tops)
+        for k, shape in enumerate(static_shapes):
+            friction, elasticity = shape["material"]
+            with self.subTest(shape=k, bbox=shape["bbox"]):
+                self.assertAlmostEqual(friction, 0.7, delta=MATERIAL_TOL)
+                self.assertAlmostEqual(elasticity, 0.1, delta=MATERIAL_TOL)
+
+    # (2) DES-009、CR-004 の B
+    def test_req_007_solver_iterations_is_50(self):
+        """REQ-007 AC-007-7（DES-009、CR-004 の B）: 物理演算の繰り返し回数（Space.iterations）が 50。"""
+        self.assertEqual(inspect_physics_internals(self.world)["iterations"], SOLVER_ITERATIONS)
+
+    def test_req_007_solver_iterations_is_50_after_clear(self):
+        """REQ-007 AC-007-7（DES-009）: オブジェクトを加えて動かし、clear した後も繰り返し回数が 50。"""
+        self.world.add_piece(make_square_shape(), self.world_mod.Pose(640.0, 400.0, 0.0))
+        self.world.step(1.0)
+        self.world.clear()
+        self.assertEqual(inspect_physics_internals(self.world)["iterations"], SOLVER_ITERATIONS)
+
+
+class TestContactDamping(unittest.TestCase):
+    """T-106 (3): 接触中の減衰（DES-009、REQ-007 AC-007-1, AC-007-7、CR-004 の D）。
+
+    土台・床・他のオブジェクトと接触点のあるオブジェクトだけ、速度に毎秒 0.2 を残す減衰をかける。
+    摩擦の影響を受けないよう、鉛直な面（土台・床の側面、または一緒に落ちる正方形の面）に
+    接したまま落ちる正方形で調べる。接している面を押す力がないので摩擦は働かず、
+    落下距離の違いは減衰だけで決まる。
+    減衰しなければ落下距離は ½gt²（0.5 秒で約 112px）、減衰すれば約 87px になる。
+    """
+
+    def setUp(self):
+        self.world_mod = load_world()
+        self.config = self.world_mod.PhysicsConfig()
+        self.world = self.world_mod.PhysicsWorld(self.config)
+        self.free = 0.5 * self.config.gravity * DAMP_FALL_SECONDS ** 2
+        self.damped = damped_fall_distance(
+            self.config.gravity, CONTACT_KEEP_PER_SECOND, DAMP_FALL_SECONDS
+        )
+
+    def add_square(self, x, y):
+        """一辺 DAMP_SIDE の正方形を重心 (x, y)・角度 0 で add_piece し、ID を返す。"""
+        return self.world.add_piece(
+            make_polygon_shape(rect_vertices(DAMP_SIDE, DAMP_SIDE)), self.world_mod.Pose(x, y, 0.0)
+        )
+
+    def fall_distances(self, piece_ids):
+        """DAMP_FALL_SECONDS 進め、各オブジェクトの落下距離（y の増分）を返す。"""
+        start = self.world.poses()
+        self.world.step(DAMP_FALL_SECONDS)
+        end = self.world.poses()
+        return {i: end[i].y - start[i].y for i in piece_ids}
+
+    def assert_damped(self, fallen, label):
+        self.assertAlmostEqual(
+            fallen, self.damped, delta=self.damped * DAMP_TOL,
+            msg=f"{label}: 落下距離 {fallen:.2f}px（減衰ありの予測 {self.damped:.2f}px、なし {self.free:.2f}px）",
+        )
+
+    def assert_not_damped(self, fallen, label):
+        self.assertAlmostEqual(
+            fallen, self.free, delta=self.free * DAMP_TOL,
+            msg=f"{label}: 落下距離 {fallen:.2f}px（減衰なしの予測 {self.free:.2f}px）",
+        )
+
+    def add_pair_in_air(self, x, bottom_y):
+        """空中に、上下に接した2つの正方形を置き、(下の ID, 上の ID) を返す。"""
+        bottom = self.add_square(x, bottom_y)
+        top = self.add_square(x, bottom_y - DAMP_SIDE + CONTACT_OVERLAP_PX)
+        return bottom, top
+
+    def add_square_touching_base_side(self):
+        """土台の左の側面に右の面を接した正方形を、上端が土台の上面の 2px 下になるように置く。
+        減衰しなくても 0.5 秒（約 111px）の間は床（上面 y 700）に届かず、側面に接したまま落ちる。"""
+        top_y = BASE_TOP_Y + 2.0
+        self.assertLess(top_y + DAMP_SIDE + self.free, FLOOR_Y)
+        return self.add_square(BASE_LEFT_X - DAMP_HALF + CONTACT_OVERLAP_PX, top_y + DAMP_HALF)
+
+    def add_square_touching_floor_side(self):
+        """床の右端の側面に左の面を接した正方形を、床の上面より下に置く。
+        床の右端の x は実装の定数なので、内部の静的な形状から読み出す（inspect_physics_internals）。"""
+        floors = [
+            s for s in inspect_physics_internals(self.world)["static_shapes"]
+            if abs(s["bbox"][1] - self.config.floor_y) <= POSITION_MATCH_TOL
+        ]
+        self.assertEqual(len(floors), 1, "床の衝突形状が1つではない")
+        floor_right = floors[0]["bbox"][2]
+        floor_bottom = floors[0]["bbox"][3]
+        # 0.5 秒の落下（100px 前後）の間、床の側面から外れない深さに置く
+        self.assertGreater(floor_bottom - self.config.floor_y, 2.0 + DAMP_SIDE + 2 * self.free)
+        return self.add_square(
+            floor_right + DAMP_HALF - CONTACT_OVERLAP_PX, self.config.floor_y + 2.0 + DAMP_HALF
+        )
+
+    # (3) AC-007-7: 他のオブジェクト・土台・床に接触しているオブジェクトは減衰する
+    def test_req_007_pieces_touching_each_other_in_air_are_damped(self):
+        """REQ-007 AC-007-7（CR-004 の D）: 空中で互いに接した2つの正方形は、他のオブジェクトと
+        接触しているので減衰し、0.5 秒の落下距離が減衰ありの予測（1秒あたり 0.2 を残す）と一致する。"""
+        bottom, top = self.add_pair_in_air(200.0, FREE_FALL_START_Y)
+        fallen = self.fall_distances([bottom, top])
+        self.assert_damped(fallen[bottom], "下の正方形")
+        self.assert_damped(fallen[top], "上の正方形")
+
+    def test_req_007_piece_touching_base_side_is_damped(self):
+        """REQ-007 AC-007-7（CR-004 の D）: 土台の側面に接したまま落ちる正方形は減衰し、
+        0.5 秒の落下距離が減衰ありの予測と一致する。"""
+        piece = self.add_square_touching_base_side()
+        self.assert_damped(self.fall_distances([piece])[piece], "土台の側面に接した正方形")
+
+    def test_req_007_piece_touching_floor_side_is_damped(self):
+        """REQ-007 AC-007-7（CR-004 の D）: 床の側面に接したまま落ちる正方形は減衰し、
+        0.5 秒の落下距離が減衰ありの予測と一致する。"""
+        piece = self.add_square_touching_floor_side()
+        self.assert_damped(self.fall_distances([piece])[piece], "床の側面に接した正方形")
+
+    # (3) AC-007-1: 空中を落ちているオブジェクトは減衰しない
+    def test_req_007_free_falling_piece_is_not_damped_while_others_touch(self):
+        """REQ-007 AC-007-1, AC-007-7（CR-004 の D）: 他に接触して減衰しているオブジェクトがあっても、
+        何にも触れずに空中を落ちる正方形は減衰せず、落下距離が ½×900×t²（誤差5%以内）。
+        減衰は世界全体ではなく、接触しているオブジェクトごとにかかる。"""
+        free = self.add_square(640.0, FREE_FALL_START_Y)
+        bottom, top = self.add_pair_in_air(200.0, FREE_FALL_START_Y)
+        side = self.add_square_touching_base_side()
+        fallen = self.fall_distances([free, bottom, top, side])
+        self.assert_not_damped(fallen[free], "空中の正方形")
+        self.assert_damped(fallen[bottom], "空中で接した下の正方形")
+        self.assert_damped(fallen[top], "空中で接した上の正方形")
+        self.assert_damped(fallen[side], "土台の側面に接した正方形")
+
+    def test_req_007_free_fall_speed_is_g_t(self):
+        """REQ-007 AC-007-1（CR-004 の D）: 何にも触れずに 0.5 秒落ちた正方形の速さは 900×t（誤差5%以内）。
+        接触中の減衰が空中の落下にかかっていない。"""
+        self.add_square(640.0, FREE_FALL_START_Y)
+        self.world.step(DAMP_FALL_SECONDS)
+        speed = inspect_physics_internals(self.world)["pieces"][0]["speed"]
+        expected = self.config.gravity * DAMP_FALL_SECONDS
+        self.assertAlmostEqual(speed, expected, delta=expected * DAMP_TOL)
+
+
+def stack_vertices(kind, index):
+    """10個続けて積むテストで index 番目（0から）に落とす物体の頂点列（重心が原点）。"""
+    square = rect_vertices(STACK_SIDE, STACK_SIDE)
+    rect = rect_vertices(STACK_RECT_W, STACK_RECT_H)
+    if kind == "square":
+        return square
+    if kind == "rect":
+        return rect
+    return square if index % 2 == 0 else rect  # "alternate": 正方形から交互
+
+
+class TestStackingTenPieces(unittest.TestCase):
+    """T-106 (4): 土台の中央に10個続けて落としても、横に広がらず、毎回10秒以内に静止する
+    （REQ-007 AC-007-5, AC-007-7、NFR-003、CR-004 の B・D）。
+
+    design.md 5章のゲームの流れに合わせて、次を10回繰り返す（CR-004 の T-105 と同じ流れ）。
+      1. 2個目からは resume（次のターンの落下操作、AC-007-6）
+      2. 落とす物体の下端と tower_top_y() の余白が 150px になる高さ、x は土台の中央 ±10px、角度0度で add_piece
+      3. step(1/60) を繰り返し、床に触れず（has_floor_contact が False）、10秒以内に is_settled が True になる
+      4. 静止した時点で、全オブジェクトの重心の x が土台の中央から 30px 以内
+      5. freeze（判定確定、AC-007-6）
+    落とす位置のずれは random.Random(種) で作り、種を固定して再現できるようにする。
+    """
+
+    def setUp(self):
+        self.world_mod = load_world()
+
+    def check_stack(self, kind, seed):
+        rng = random.Random(seed)
+        world = self.world_mod.PhysicsWorld(self.world_mod.PhysicsConfig())
+        for index in range(STACK_COUNT):
+            turn = f"種 {seed}、{index + 1} 個目"
+            vertices = stack_vertices(kind, index)
+            half_h = (max(v[1] for v in vertices) - min(v[1] for v in vertices)) / 2
+            if index > 0:
+                world.resume()  # 次のターンの落下操作（AC-007-6）
+            x = STACK_CENTER_X + rng.uniform(-STACK_AIM_JITTER_PX, STACK_AIM_JITTER_PX)
+            y = world.tower_top_y() - STACK_DROP_GAP_PX - half_h
+            world.add_piece(make_polygon_shape(vertices), self.world_mod.Pose(x, y, 0.0))
+
+            settled_at = None
+            for i in range(steps_for(STACK_SETTLE_LIMIT)):
+                world.step(SETTLE_DT)
+                self.assertFalse(
+                    world.has_floor_contact(),
+                    f"{turn}: 落としてから {(i + 1) * SETTLE_DT:.2f} 秒で床に触れた（崩壊）",
+                )
+                if world.is_settled():
+                    settled_at = (i + 1) * SETTLE_DT
+                    break
+            self.assertIsNotNone(
+                settled_at, f"{turn}: 落としてから {STACK_SETTLE_LIMIT} 秒以内に is_settled が True にならない"
+            )
+            shifts = [abs(p.x - STACK_CENTER_X) for p in world.poses().values()]
+            self.assertLessEqual(
+                max(shifts), STACK_SHIFT_MAX_PX,
+                f"{turn}: 静止した時点（{settled_at:.2f} 秒）で重心の横のずれが {max(shifts):.1f}px",
+            )
+            world.freeze()  # 判定確定（AC-007-6）
+
+    def check_all_seeds(self, kind):
+        for seed in STACK_SEEDS:
+            with self.subTest(seed=seed):
+                self.check_stack(kind, seed)
+
+    def test_req_007_ten_squares_stack_without_spreading(self):
+        """REQ-007 AC-007-5, AC-007-7、NFR-003（CR-004）: 一辺60px の正方形を土台の中央（±10px）に10個続けて
+        落とすと、床に触れず、各回10秒以内に静止し、各オブジェクトの重心の横のずれが 30px 以下。"""
+        self.check_all_seeds("square")
+
+    def test_req_007_ten_rectangles_stack_without_spreading(self):
+        """REQ-007 AC-007-5, AC-007-7、NFR-003（CR-004）: 120×40px の長方形を土台の中央（±10px）に10個続けて
+        落とすと、床に触れず、各回10秒以内に静止し、各オブジェクトの重心の横のずれが 30px 以下。"""
+        self.check_all_seeds("rect")
+
+    def test_req_007_ten_alternating_pieces_stack_without_spreading(self):
+        """REQ-007 AC-007-5, AC-007-7、NFR-003（CR-004）: 正方形と長方形を交互に（正方形から）土台の中央（±10px）に
+        10個続けて落とすと、床に触れず、各回10秒以内に静止し、各オブジェクトの重心の横のずれが 30px 以下。"""
+        self.check_all_seeds("alternate")
 
 
 if __name__ == "__main__":
