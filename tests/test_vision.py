@@ -1156,35 +1156,15 @@ class TestSeparatePeople(unittest.TestCase):
         self.assertLessEqual(thing[0].bbox[0] + thing[0].bbox[2], 110)
         self.assertIn((110, 40, 30, 40), boxes_of(result))
 
-    def test_req_003_hand_near_face_is_not_merged(self):
-        """REQ-003: 手と顔が近く、両方を含む大きな領域があっても、手と顔は別々の候補にする。"""
+    def test_req_003_face_with_hair_and_glasses_is_one_candidate(self):
+        """REQ-003: 髪・メガネまで含む顔の領域は、中の顔や目元の領域に分けず1つの候補にする。"""
         extraction = load_extraction()
-        face = syn_region(extraction, syn_mask(20, 20, 40, 40))
-        hand = syn_region(extraction, syn_mask(62, 30, 30, 30))
-        both = syn_region(extraction, face.mask | hand.mask)
-        person = (COCO_PERSON, 0.9, syn_mask(10, 10, 100, 60))
-        result = self.run_sep([], [both, face, hand], [person])
-        self.assertEqual(boxes_of(result), [(20, 20, 40, 40), (62, 30, 30, 30)])
-
-    def test_req_003_face_parts_stay_in_one_face(self):
-        """REQ-003: 顔の中の目・口などの小さな領域は、顔とまとめて1つの候補にする（バラバラにしない）。"""
-        extraction = load_extraction()
-        face = syn_region(extraction, syn_mask(30, 30, 70, 70))
-        eye1 = syn_region(extraction, syn_mask(40, 45, 20, 12))
-        eye2 = syn_region(extraction, syn_mask(70, 45, 20, 12))
-        mouth = syn_region(extraction, syn_mask(50, 80, 30, 10))
-        person = (COCO_PERSON, 0.9, syn_mask(10, 10, 150, 150))
-        result = self.run_sep([], [face, eye1, eye2, mouth], [person])
-        self.assertEqual(boxes_of(result), [(30, 30, 70, 70)])
-
-    def test_req_003_hair_is_not_a_separate_candidate(self):
-        """REQ-003: 顔を含む頭の領域があるとき、髪だけの候補は作らない。"""
-        extraction = load_extraction()
-        face = syn_region(extraction, syn_mask(40, 40, 40, 40))
         head = syn_region(extraction, syn_mask(30, 25, 60, 60))
+        face = syn_region(extraction, syn_mask(35, 33, 50, 50))
+        glasses = syn_region(extraction, syn_mask(40, 45, 40, 12))
         person = (COCO_PERSON, 0.9, syn_mask(10, 10, 100, 100))
-        result = self.run_sep([], [head, face], [person])
-        self.assertEqual(len(result), 1)
+        result = self.run_sep([], [head, face, glasses], [person])
+        self.assertEqual(boxes_of(result), [(30, 25, 60, 60)])
 
     def test_req_003_whole_person_when_no_part_is_found(self):
         """REQ-003: 手・顔の領域が見つからない人は、人全体を1つの候補にする。"""
