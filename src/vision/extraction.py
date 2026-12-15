@@ -279,15 +279,27 @@ def _fastsam_postprocess(
 PERSON_CUT_DILATE = 5
 
 
-def _split_containers(parts: list[Candidate], contain_ratio: float) -> list[Candidate]:
-    """手・顔の領域のうち、ほかの領域を含む大きな領域（近くの手と顔をまとめたものなど）を除く（仕様外の修正）。
+# 手・顔の大きな領域を除くのは、中の小さな領域を合わせてこの割合以上を覆うとき（仕様外の修正で決めた値）
+PART_COVER_RATIO = 0.6
 
-    含まれる小さな領域は残す。大きな領域から小さな領域を除いた残り（顔のまわりの髪など）は候補にしない。
+
+def _split_containers(parts: list[Candidate], contain_ratio: float) -> list[Candidate]:
+    """近くの手と顔をまとめた大きな領域を除く（仕様外の修正）。
+
+    ほかの手・顔の領域（面積の contain_ratio 以上が入るもの）を合わせて PART_COVER_RATIO 以上を覆う
+    大きな領域は除き、小さな領域を残す。覆う割合が小さいもの（目・口を含む顔、顔を含む頭など）は残す。
+    大きな領域から小さな領域を除いた残り（髪など）は候補にしない。
     """
     areas = [int(np.count_nonzero(p.mask)) for p in parts]
-    return [p for i, p in enumerate(parts)
-            if not any(j != i and areas[j] < areas[i] and _inside_ratio(q.mask, p.mask) >= contain_ratio
-                       for j, q in enumerate(parts))]
+    result: list[Candidate] = []
+    for i, p in enumerate(parts):
+        inner = np.zeros(p.mask.shape[:2], dtype=np.uint8)
+        for j, q in enumerate(parts):
+            if j != i and areas[j] < areas[i] and _inside_ratio(q.mask, p.mask) >= contain_ratio:
+                inner |= q.mask
+        if _inside_ratio(p.mask, inner) < PART_COVER_RATIO:
+            result.append(p)
+    return result
 
 
 def _separate_people(
