@@ -1,7 +1,7 @@
 # 設計書: 〈アプリ名〉
 
-- バージョン: v1.1
-- 対応する要求仕様書: docs/specs/requirements.md v1.7
+- バージョン: v1.2
+- 対応する要求仕様書: docs/specs/requirements.md v1.8
 
 > 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk を使う（採用は確定済み。9章 D-01）。
 
@@ -198,7 +198,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 - `fastsam_model_path` を渡したとき（アプリの動作。CR-003）の処理の順序は次のとおり。
   1. FastSAM-s（ONNX、`cv2.dnn`）で領域を出す。出力は YOLOv8-seg と同じ形（`output0` が箱4＋クラス1＋マスク係数32、`output1` がマスクのプロトタイプ）で、マスクの復元は YOLO と同じ処理を使う。信頼度 `conf` 以上、NMS の IoU `nms_iou`。
   2. AC-003-9 の後処理 (a)〜(f) を順に適用する。(b) と (d) には、同じ撮影画像の YOLOv8n-seg の検出（信頼度 `score_min` 以上）を使う。(d) で使わない「面のクラス」は COCO の person・chair・couch・bed・dining table・tv・laptop とする（`extraction.py` の定数）。(d) でまとめた領域は、穴やすき間を埋めて外側の輪郭1本にする。「縁に触れる」は、マスクが撮影画像の縁から 2px 以内にあることとする。
-  3. AC-003-11 のとおり、手・顔を物体から切り離して候補に加える（`extraction.py` の `_separate_people`。CR-005）。物体の候補から引く人のマスクは 5px 広げる（`PERSON_CUT_DILATE`）。手・顔の領域だけの候補は `source="fastsam"`、人全体の候補は `source="yolo"` とする。ほかの手・顔の領域を含む大きな領域を分ける処理は `_split_containers` で行い、残りから引く小さな領域も 5px 広げる。
+  3. AC-003-11 のとおり、手・顔を物体から切り離して候補に加える（`extraction.py` の `_separate_people`。CR-005）。物体の候補から引く人のマスクは 5px 広げる（`PERSON_CUT_DILATE`）。手・顔の領域だけの候補は `source="fastsam"`、人全体の候補は `source="yolo"` とする。ほかの手・顔の領域を含む大きな領域を除く処理は `_split_containers` で行う（残りは候補にしない）。
   4. 候補が1つ以上残れば、それを返す（`method="fastsam"`。AC-003-5）。
   5. 1つも残らなければ、下の「`fastsam_model_path` が `None` のとき」と同じ処理の結果を返す（AC-003-6）。
 - `fastsam_model_path` が `None` のとき（CR-003 より前の動作。既存のテストで使う）:
@@ -497,3 +497,4 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 | v0.9 | 2026-12-08 | CR-004 を反映（requirements.md v1.5 に対応）。DES-009 の事後条件に、各形状に `friction`・`elasticity` をそのまま設定すること（実際に効く値は積）、繰り返し回数 50、接触しているオブジェクトだけの減衰（1秒あたり 0.2 を残す。空中では減衰させない）、その値を `world.py` の定数 `SOLVER_ITERATIONS`・`CONTACT_DAMPING` とすることを追記。3.3 の `PhysicsConfig.friction` の注記に実際に効く値を追記。9章に D-14 を追加 |
 | v1.0 | 2026-12-15 | CR-005 を反映（requirements.md v1.6 に対応）。DES-003 の FastSAM の手順に、手・顔を物体から切り離して候補に加える手順3（`_separate_people`、`PERSON_CUT_DILATE`）を追加し、対応REQ に AC-003-11 を追加 |
 | v1.1 | 2026-12-15 | CR-005 の追加修正を反映（requirements.md v1.7 に対応）。DES-003 の FastSAM の手順3に、手・顔の領域を含む大きな領域を分ける `_split_containers` を追記 |
+| v1.2 | 2026-12-15 | CR-005 の追加修正を反映（requirements.md v1.8 に対応）。DES-003 の手順3の `_split_containers` を、大きな領域を除くだけ（残りは候補にしない）に変更 |

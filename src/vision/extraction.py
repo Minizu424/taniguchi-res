@@ -279,36 +279,15 @@ def _fastsam_postprocess(
 PERSON_CUT_DILATE = 5
 
 
-def _split_containers(
-    image: np.ndarray, parts: list[Candidate], contain_ratio: float, min_area: float,
-) -> list[Candidate]:
-    """手・顔の領域のうち、ほかの領域を含む大きな領域（近くの手と顔をまとめたものなど）を分ける（仕様外の修正）。
+def _split_containers(parts: list[Candidate], contain_ratio: float) -> list[Candidate]:
+    """手・顔の領域のうち、ほかの領域を含む大きな領域（近くの手と顔をまとめたものなど）を除く（仕様外の修正）。
 
-    大きな領域は除き、含まれる小さな領域を残す。大きな領域から小さな領域（PERSON_CUT_DILATE だけ広げる）を
-    除いた残りは、つながった部分ごとに面積が min_area 以上なら候補にする（顔だけ見つかったときの手など）。
+    含まれる小さな領域は残す。大きな領域から小さな領域を除いた残り（顔のまわりの髪など）は候補にしない。
     """
     areas = [int(np.count_nonzero(p.mask)) for p in parts]
-    kernel = np.ones((PERSON_CUT_DILATE, PERSON_CUT_DILATE), np.uint8)
-    result: list[Candidate] = []
-    for i, p in enumerate(parts):
-        children = [q for j, q in enumerate(parts)
-                    if j != i and areas[j] < areas[i] and _inside_ratio(q.mask, p.mask) >= contain_ratio]
-        if not children:
-            result.append(p)
-            continue
-        inner = np.zeros(p.mask.shape[:2], dtype=np.uint8)
-        for q in children:
-            inner |= q.mask
-        rest = cv2.bitwise_and(p.mask, cv2.bitwise_not(cv2.dilate(inner, kernel)))
-        count, labels = cv2.connectedComponents(rest)
-        for label in range(1, count):
-            piece = np.where(labels == label, 255, 0).astype(np.uint8)
-            if np.count_nonzero(piece) < min_area:
-                continue
-            cand = _candidate_from_mask(image, piece, p.source, p.score)
-            if cand is not None:
-                result.append(cand)
-    return result
+    return [p for i, p in enumerate(parts)
+            if not any(j != i and areas[j] < areas[i] and _inside_ratio(q.mask, p.mask) >= contain_ratio
+                       for j, q in enumerate(parts))]
 
 
 def _separate_people(
@@ -357,7 +336,7 @@ def _separate_people(
                 parts.append(whole)
             continue
         parts.extend(mine)
-    parts = _split_containers(image, parts, params.contain_ratio, min_area)
+    parts = _split_containers(parts, params.contain_ratio)
     parts.sort(key=lambda c: int(np.count_nonzero(c.mask)), reverse=True)
     kept: list[Candidate] = []
     for p in parts:

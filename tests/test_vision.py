@@ -1166,19 +1166,14 @@ class TestSeparatePeople(unittest.TestCase):
         result = self.run_sep([], [both, face, hand], [person])
         self.assertEqual(boxes_of(result), [(20, 20, 40, 40), (62, 30, 30, 30)])
 
-    def test_req_003_hand_near_face_is_split_when_only_face_is_found(self):
-        """REQ-003: 手と顔をまとめた領域と顔の領域だけがあるとき、残りの部分（手）を別の候補にする。"""
+    def test_req_003_rest_of_a_larger_region_is_not_a_candidate(self):
+        """REQ-003: 大きな領域から中の手・顔を除いた残り（顔のまわりの髪など）は候補にしない。"""
         extraction = load_extraction()
-        face = syn_region(extraction, syn_mask(20, 20, 40, 40))
-        hand_mask = syn_mask(62, 30, 30, 30)
-        both = syn_region(extraction, face.mask | hand_mask)
-        person = (COCO_PERSON, 0.9, syn_mask(10, 10, 100, 60))
-        result = self.run_sep([], [both, face], [person])
-        self.assertEqual(len(result), 2)
-        self.assertIn((20, 20, 40, 40), boxes_of(result))
-        rest = [c for c in result if c.bbox != (20, 20, 40, 40)][0]
-        self.assertGreaterEqual(rest.bbox[0], 60)  # 顔とつながっていない
-        self.assertEqual(rest.bbox[0] + rest.bbox[2], 92)
+        face = syn_region(extraction, syn_mask(40, 40, 40, 40))
+        head = syn_region(extraction, syn_mask(30, 25, 60, 60))
+        person = (COCO_PERSON, 0.9, syn_mask(10, 10, 100, 100))
+        result = self.run_sep([], [head, face], [person])
+        self.assertEqual(boxes_of(result), [(40, 40, 40, 40)])
 
     def test_req_003_whole_person_when_no_part_is_found(self):
         """REQ-003: 手・顔の領域が見つからない人は、人全体を1つの候補にする。"""
