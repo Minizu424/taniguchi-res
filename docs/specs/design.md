@@ -1,7 +1,7 @@
 # 設計書: 〈アプリ名〉
 
-- バージョン: v0.9
-- 対応する要求仕様書: docs/specs/requirements.md v1.5
+- バージョン: v1.0
+- 対応する要求仕様書: docs/specs/requirements.md v1.6
 
 > 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk を使う（採用は確定済み。9章 D-01）。
 
@@ -198,8 +198,9 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 - `fastsam_model_path` を渡したとき（アプリの動作。CR-003）の処理の順序は次のとおり。
   1. FastSAM-s（ONNX、`cv2.dnn`）で領域を出す。出力は YOLOv8-seg と同じ形（`output0` が箱4＋クラス1＋マスク係数32、`output1` がマスクのプロトタイプ）で、マスクの復元は YOLO と同じ処理を使う。信頼度 `conf` 以上、NMS の IoU `nms_iou`。
   2. AC-003-9 の後処理 (a)〜(f) を順に適用する。(b) と (d) には、同じ撮影画像の YOLOv8n-seg の検出（信頼度 `score_min` 以上）を使う。(d) で使わない「面のクラス」は COCO の person・chair・couch・bed・dining table・tv・laptop とする（`extraction.py` の定数）。(d) でまとめた領域は、穴やすき間を埋めて外側の輪郭1本にする。「縁に触れる」は、マスクが撮影画像の縁から 2px 以内にあることとする。
-  3. 候補が1つ以上残れば、それを返す（`method="fastsam"`。AC-003-5）。
-  4. 1つも残らなければ、下の「`fastsam_model_path` が `None` のとき」と同じ処理の結果を返す（AC-003-6）。
+  3. AC-003-11 のとおり、手・顔を物体から切り離して候補に加える（`extraction.py` の `_separate_people`。CR-005）。物体の候補から引く人のマスクは 5px 広げる（`PERSON_CUT_DILATE`）。手・顔の領域だけの候補は `source="fastsam"`、人全体の候補は `source="yolo"` とする。
+  4. 候補が1つ以上残れば、それを返す（`method="fastsam"`。AC-003-5）。
+  5. 1つも残らなければ、下の「`fastsam_model_path` が `None` のとき」と同じ処理の結果を返す（AC-003-6）。
 - `fastsam_model_path` が `None` のとき（CR-003 より前の動作。既存のテストで使う）:
   1. YOLOv8n-seg（ONNX、`cv2.dnn`）で検出し、信頼度 `score_min` 以上の候補が1つ以上あれば、それだけを返す（`method="yolo"`）。
   2. 1つもなければ、従来手法（画像の外周から背景色を推定し、色の差で2値化し、輪郭を抽出する）を行い、面積が画像の `min_area_ratio` 以上の領域を返す（`method="classic"`）。
@@ -207,7 +208,7 @@ GameView（M4 が毎フレーム作り、M5 が描画に使う。読み取り専
 - 事前条件 / 事後条件: コンストラクタでモデルを読み込む（アプリの起動時に1回。NFR-001-2 の最初のターンの待ち時間を抑えるため）。各 `Candidate` の `contour` は外側の輪郭1本だけを持ち、点数は3以上。
 - 例外: モデルファイル（YOLO・FastSAM のどちらでも）が読めない場合、コンストラクタが `ModelLoadError` を送出する（6章）。`fastsam_model_path` を渡して `fastsam_params` が `None` の場合は `ValueError`。
 - 担当者: 中嶋亮介
-- 対応REQ: REQ-003（AC-003-1〜AC-003-6、AC-003-9、AC-003-10）、NFR-001
+- 対応REQ: REQ-003（AC-003-1〜AC-003-6、AC-003-9〜AC-003-11）、NFR-001
 
 ### DES-004: `make_cutout(image: ndarray, mask: ndarray) -> tuple[ndarray, tuple[int, int, int, int]]`（`src/vision/extraction.py`）
 - 入力 / 出力: 撮影画像（BGR）とマスクから、物体の外接長方形で切り出した BGRA 画像（背景のアルファ 0）と bbox を返す。`Extractor` の内部でも使うが、テストのために公開する。
@@ -494,3 +495,4 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 | v0.7 | 2026-12-08 | CR-002 を反映（requirements.md v1.2 に対応）。3.3 の `SizeParams` の注記を〈基準倍率〉から config の値（0.15・2500〜20000px²・50〜180px）に変え、3.4 に `SIZE_PARAMS` の行を分けて値を書いた。3.4 の冒頭の「試遊で決める値」から TBD-27 を除いた |
 | v0.8 | 2026-12-08 | CR-003 を反映（requirements.md v1.4 に対応）。2章の M1 の責務と依存に FastSAM-s を追加。3.3 の `Candidate.source`・`ExtractionResult.method` に `"fastsam"` を追加し、`FastSamParams` を追加。3.4 に `FASTSAM_MODEL_PATH`・`FASTSAM_PARAMS` を追加。DES-003 を FastSAM-s を主軸にした手順に書き換え（`fastsam_model_path=None` ではこれまでの動作）、担当者を記入。DES-017・6章・7章・8章・D-09 を更新し、D-13 を追加 |
 | v0.9 | 2026-12-08 | CR-004 を反映（requirements.md v1.5 に対応）。DES-009 の事後条件に、各形状に `friction`・`elasticity` をそのまま設定すること（実際に効く値は積）、繰り返し回数 50、接触しているオブジェクトだけの減衰（1秒あたり 0.2 を残す。空中では減衰させない）、その値を `world.py` の定数 `SOLVER_ITERATIONS`・`CONTACT_DAMPING` とすることを追記。3.3 の `PhysicsConfig.friction` の注記に実際に効く値を追記。9章に D-14 を追加 |
+| v1.0 | 2026-12-15 | CR-005 を反映（requirements.md v1.6 に対応）。DES-003 の FastSAM の手順に、手・顔を物体から切り離して候補に加える手順3（`_separate_people`、`PERSON_CUT_DILATE`）を追加し、対応REQ に AC-003-11 を追加 |
