@@ -1156,6 +1156,30 @@ class TestSeparatePeople(unittest.TestCase):
         self.assertLessEqual(thing[0].bbox[0] + thing[0].bbox[2], 110)
         self.assertIn((110, 40, 30, 40), boxes_of(result))
 
+    def test_req_003_hand_near_face_is_not_merged(self):
+        """REQ-003: 手と顔が近く、両方を含む大きな領域があっても、手と顔は別々の候補にする。"""
+        extraction = load_extraction()
+        face = syn_region(extraction, syn_mask(20, 20, 40, 40))
+        hand = syn_region(extraction, syn_mask(62, 30, 30, 30))
+        both = syn_region(extraction, face.mask | hand.mask)
+        person = (COCO_PERSON, 0.9, syn_mask(10, 10, 100, 60))
+        result = self.run_sep([], [both, face, hand], [person])
+        self.assertEqual(boxes_of(result), [(20, 20, 40, 40), (62, 30, 30, 30)])
+
+    def test_req_003_hand_near_face_is_split_when_only_face_is_found(self):
+        """REQ-003: 手と顔をまとめた領域と顔の領域だけがあるとき、残りの部分（手）を別の候補にする。"""
+        extraction = load_extraction()
+        face = syn_region(extraction, syn_mask(20, 20, 40, 40))
+        hand_mask = syn_mask(62, 30, 30, 30)
+        both = syn_region(extraction, face.mask | hand_mask)
+        person = (COCO_PERSON, 0.9, syn_mask(10, 10, 100, 60))
+        result = self.run_sep([], [both, face], [person])
+        self.assertEqual(len(result), 2)
+        self.assertIn((20, 20, 40, 40), boxes_of(result))
+        rest = [c for c in result if c.bbox != (20, 20, 40, 40)][0]
+        self.assertGreaterEqual(rest.bbox[0], 60)  # 顔とつながっていない
+        self.assertEqual(rest.bbox[0] + rest.bbox[2], 92)
+
     def test_req_003_whole_person_when_no_part_is_found(self):
         """REQ-003: 手・顔の領域が見つからない人は、人全体を1つの候補にする。"""
         result = self.run_sep([], [], [(COCO_PERSON, 0.9, syn_mask(50, 50, 60, 60))])
