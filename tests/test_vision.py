@@ -1124,6 +1124,49 @@ class TestFastSamPostprocess(unittest.TestCase):
         self.assertEqual(self.run_post([tiny]), [])
 
 
+class TestSeparatePeople(unittest.TestCase):
+    """仕様外の修正: 手・顔を独立した候補にし、物体の候補からは切り離す（REQ-003 の拡張）。
+
+    `_separate_people(image, objects, regions, yolo, params, score_min)` で行う。
+    """
+
+    def run_sep(self, objects, regions, yolo):
+        extraction = load_extraction()
+        params = make_fastsam_params(extraction)
+        return extraction._separate_people(syn_image(), list(objects), list(regions), list(yolo), params, 0.5)
+
+    def test_req_003_hand_and_face_regions_become_candidates(self):
+        """REQ-003: 人の中に入る FastSAM の領域（手・顔）を、それぞれ独立した候補にする。"""
+        extraction = load_extraction()
+        face = syn_region(extraction, syn_mask(20, 20, 40, 40))
+        hand = syn_region(extraction, syn_mask(120, 120, 30, 30))
+        person = (COCO_PERSON, 0.9, (syn_mask(15, 15, 50, 50) | syn_mask(115, 115, 40, 40)))
+        result = self.run_sep([], [face, hand], [person])
+        self.assertEqual(boxes_of(result), [(20, 20, 40, 40), (120, 120, 30, 30)])
+
+    def test_req_003_hand_is_cut_out_of_an_object(self):
+        """REQ-003: 物体の候補から人の範囲（物を持つ手）の画素を除く。"""
+        extraction = load_extraction()
+        thing_and_hand = syn_region(extraction, syn_mask(40, 40, 100, 40))
+        hand = syn_region(extraction, syn_mask(110, 40, 30, 40))
+        person = (COCO_PERSON, 0.9, syn_mask(110, 30, 60, 60))
+        result = self.run_sep([thing_and_hand], [thing_and_hand, hand], [person])
+        thing = [c for c in result if c.bbox[0] == 40]
+        self.assertEqual(len(thing), 1)
+        self.assertLessEqual(thing[0].bbox[0] + thing[0].bbox[2], 110)
+        self.assertIn((110, 40, 30, 40), boxes_of(result))
+
+    def test_req_003_whole_person_when_no_part_is_found(self):
+        """REQ-003: 手・顔の領域が見つからない人は、人全体を1つの候補にする。"""
+        result = self.run_sep([], [], [(COCO_PERSON, 0.9, syn_mask(50, 50, 60, 60))])
+        self.assertEqual(boxes_of(result), [(50, 50, 60, 60)])
+
+    def test_req_003_low_score_person_is_ignored(self):
+        """REQ-003: 信頼度 0.5 未満の人は使わない。"""
+        result = self.run_sep([], [], [(COCO_PERSON, 0.3, syn_mask(50, 50, 60, 60))])
+        self.assertEqual(result, [])
+
+
 class TestFastSamExtractorFlow(unittest.TestCase):
     """T-114: Extractor の FastSAM の経路と戻し（REQ-003 AC-003-5, AC-003-6 / DES-003 手順3・4、6章）。"""
 

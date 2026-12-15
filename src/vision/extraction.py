@@ -275,6 +275,66 @@ def _fastsam_postprocess(
     return cands[:params.max_candidates]
 
 
+# 物体から人（手・顔）を切り離すとき、人のマスクを広げる大きさ（px。仕様外の修正で決めた値）
+PERSON_CUT_DILATE = 5
+
+
+def _separate_people(
+    image: np.ndarray,
+    objects: list[Candidate],
+    regions: list[Candidate],
+    yolo: list[tuple[int, float, np.ndarray]],
+    params: FastSamParams,
+    score_min: float,
+) -> list[Candidate]:
+    """手・顔を独立した候補にし、物体の候補からは切り離す（仕様外の修正）。
+
+    - objects（後処理の済んだ物体の候補）から、人のマスクの画素を除く。小さくなりすぎたものは除く。
+    - regions（FastSAM の領域）のうち、人の中に hand_inside_ratio 以上入るもの（手・顔）を候補にする。
+      より大きい手・顔の領域の中に contain_ratio 以上入るものは重複として除く。
+    - 手・顔の領域が1つも見つからない人は、人全体を1つの候補にする。
+    返り値は 物体 → 手・顔 の順。
+    """
+    height, width = image.shape[:2]
+    min_area = params.min_area_ratio * height * width
+    persons = [(score, mask) for cls, score, mask in yolo if cls == COCO_PERSON and score >= score_min]
+    if not persons:
+        return list(objects)
+
+    union = np.zeros((height, width), dtype=np.uint8)
+    for _, mask in persons:
+        union |= mask
+    union = cv2.dilate(union, np.ones((PERSON_CUT_DILATE, PERSON_CUT_DILATE), np.uint8))
+
+    result: list[Candidate] = []
+    for c in objects:
+        rest = cv2.bitwise_and(c.mask, cv2.bitwise_not(union))
+        if np.count_nonzero(rest) < min_area:
+            continue
+        cut = c if np.array_equal(rest, c.mask) else _candidate_from_mask(image, rest, c.source, c.score)
+        if cut is not None and np.count_nonzero(cut.mask) >= min_area:
+            result.append(cut)
+
+    parts: list[Candidate] = []
+    for score, pmask in persons:
+        mine = [r for r in regions
+                if np.count_nonzero(r.mask) >= min_area and _inside_ratio(r.mask, pmask) >= params.hand_inside_ratio]
+        if not mine:
+            whole = _candidate_from_mask(image, pmask, "yolo", score)
+            if whole is not None:
+                parts.append(whole)
+            continue
+        parts.extend(mine)
+    parts.sort(key=lambda c: int(np.count_nonzero(c.mask)), reverse=True)
+    kept: list[Candidate] = []
+    for p in parts:
+        if any(p is k for k in kept):
+            continue
+        if not any(_inside_ratio(p.mask, k.mask) >= params.contain_ratio for k in kept):
+            kept.append(p)
+    return result + kept[:params.max_candidates]
+
+
 class Extractor:
     """撮影画像から物体の候補を抽出する（DES-003）。"""
 
@@ -326,14 +386,10 @@ class Extractor:
         _check_bgr_image(image)
         if self._fastsam_net is not None:
             yolo = self._yolo_masks(image)
-            candidates = _fastsam_postprocess(
-                image, self._fastsam_regions(image), yolo, self.fastsam_params, self.score_min)
-            # 人（顔）も候補にする。(b) で手は除くが、YOLO が検出した人そのものは候補に残す（仕様外の修正）
-            for cls, score, mask in yolo:
-                if cls == COCO_PERSON and score >= self.score_min:
-                    person = _candidate_from_mask(image, mask, "yolo", score)
-                    if person is not None:
-                        candidates.append(person)
+            regions = self._fastsam_regions(image)
+            candidates = _fastsam_postprocess(image, regions, yolo, self.fastsam_params, self.score_min)
+            # 手・顔を独立した候補にし、物体からは切り離す（仕様外の修正）
+            candidates = _separate_people(image, candidates, regions, yolo, self.fastsam_params, self.score_min)
             if candidates:
                 return ExtractionResult(candidates=candidates, method="fastsam")
         yolo_candidates = self._extract_yolo(image)
