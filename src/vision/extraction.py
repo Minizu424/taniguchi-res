@@ -325,8 +325,15 @@ class Extractor:
         """
         _check_bgr_image(image)
         if self._fastsam_net is not None:
+            yolo = self._yolo_masks(image)
             candidates = _fastsam_postprocess(
-                image, self._fastsam_regions(image), self._yolo_masks(image), self.fastsam_params, self.score_min)
+                image, self._fastsam_regions(image), yolo, self.fastsam_params, self.score_min)
+            # 人（顔）も候補にする。(b) で手は除くが、YOLO が検出した人そのものは候補に残す（仕様外の修正）
+            for cls, score, mask in yolo:
+                if cls == COCO_PERSON and score >= self.score_min:
+                    person = _candidate_from_mask(image, mask, "yolo", score)
+                    if person is not None:
+                        candidates.append(person)
             if candidates:
                 return ExtractionResult(candidates=candidates, method="fastsam")
         yolo_candidates = self._extract_yolo(image)
