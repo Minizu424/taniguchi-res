@@ -1,4 +1,4 @@
-# トレーサビリティ表: 〈アプリ名〉
+# トレーサビリティ表: Pictower
 
 - 作成日: 2026-12-08（CR-003 の反映で REQ-003 の行を記入。ほかの REQ の行は未記入）
 - 対応: requirements.md v1.4 / design.md v0.8 / tasks.md v1.7・tasks_m1_m2.md v0.4

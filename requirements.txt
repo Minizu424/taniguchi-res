@@ -1,0 +1,7 @@
+# Pictower の実行に必要なライブラリ（AGENTS.md「使ってよいライブラリ」）
+# 動作を確認した版: numpy 2.4.4 / opencv-python 5.1.0.95 / PyQt5 5.15.11 / pymunk 7.4.0（Python 3.14.1）
+# ultralytics・PyTorch はモデルの変換にだけ使う開発用のライブラリなので、ここには含めない。
+numpy>=2.0
+opencv-python>=4.8
+PyQt5>=5.15
+pymunk>=7.0

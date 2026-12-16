@@ -25,7 +25,7 @@ from src.vision.extraction import Extractor, ModelLoadError
 
 logger = logging.getLogger(__name__)
 
-APP_TITLE = "〈アプリ名〉"  # 仮称（正式名は requirements.md TBD-22 で決める）
+APP_TITLE = "Pictower"  # アプリの正式名（requirements.md TBD-22）
 MODEL_ERROR_TITLE = "モデルの読み込みエラー"
 
 
