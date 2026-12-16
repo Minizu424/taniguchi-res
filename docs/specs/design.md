@@ -1,7 +1,7 @@
-# 設計書: 〈アプリ名〉
+# 設計書: Pictower
 
-- バージョン: v1.4
-- 対応する要求仕様書: docs/specs/requirements.md v1.10
+- バージョン: v1.5
+- 対応する要求仕様書: docs/specs/requirements.md v1.11
 
 > 前提: 言語は Python 3.10 以上、画像処理は OpenCV（cv2）と NumPy、GUI は PyQt5 とする（AGENTS.md の例に従う。正式な記入は人間が行う）。2D 物理演算には pymunk を使う（採用は確定済み。9章 D-01）。
 
@@ -500,3 +500,4 @@ M5 の描画（DES-016）は、CR-001 により次も行う: プレイヤーの�
 | v1.2 | 2026-12-15 | CR-005 の追加修正を反映（requirements.md v1.8 に対応）。DES-003 の手順3の `_split_containers` を、大きな領域を除くだけ（残りは候補にしない）に変更 |
 | v1.3 | 2026-12-15 | CR-005 の追加修正を反映（requirements.md v1.9 に対応）。DES-003 の手順3に `PART_COVER_RATIO`（0.6）を追記 |
 | v1.4 | 2026-12-15 | CR-005 の追加修正を取り消し（requirements.md v1.10 に対応）。DES-003 の手順3から `_split_containers`・`PART_COVER_RATIO` の記述を除き、v1.0 の内容に戻した |
+| v1.5 | 2026-12-16 | アプリ名を「Pictower」にした（requirements.md v1.11、TBD-22 に対応） |
